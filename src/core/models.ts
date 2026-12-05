@@ -60,3 +60,41 @@ export function modelIdentity(parts: {
 }): string {
   return [parts.publisher, parts.format, parts.quantization].filter(Boolean).join(' · ');
 }
+
+/** The context windows an OpenAI-compatible server reports for one model. */
+export interface ServedWindow {
+  /** The window the server runs the model with (it is loaded). */
+  loaded?: number;
+  /** The model's own maximum, when the server says so. */
+  max?: number;
+}
+
+const positive = (v: unknown): number | undefined => {
+  const n = typeof v === 'string' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+};
+
+/**
+ * Read the context window from a `/v1/models` entry of a server that is not LM
+ * Studio. The OpenAI shape has no such field, so each server family adds its
+ * own: llama.cpp-style servers (Strata, llama-server) `meta.n_ctx` for the
+ * running window and `meta.n_ctx_train` for the model's maximum; vLLM
+ * `max_model_len`; others `context_length` / `max_context_length` /
+ * `context_window`. `props` is llama.cpp's `/props`, whose
+ * `default_generation_settings.n_ctx` is the running window of a single-model
+ * server. Without any of these the panel falls back to the configured minimum
+ * (#20: a 65K Strata window showed as 32K).
+ */
+export function servedWindow(entry: any, props?: any): ServedWindow {
+  const meta = entry?.meta ?? {};
+  const loaded =
+    positive(meta.n_ctx) ??
+    positive(entry?.max_model_len) ??
+    positive(entry?.loaded_context_length) ??
+    positive(entry?.context_length) ??
+    positive(entry?.context_window) ??
+    positive(props?.default_generation_settings?.n_ctx) ??
+    positive(props?.n_ctx);
+  const max = positive(entry?.max_context_length) ?? positive(meta.n_ctx_train) ?? loaded;
+  return { ...(loaded ? { loaded } : {}), ...(max ? { max: Math.max(max, loaded ?? 0) } : {}) };
+}

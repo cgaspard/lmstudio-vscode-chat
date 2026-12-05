@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { modelDisambiguator, modelIdentity, pickModel } from '../src/core/models';
+import { modelDisambiguator, modelIdentity, pickModel, servedWindow } from '../src/core/models';
 
 const M = (id: string, loaded = false) => ({ id, loaded });
 
@@ -69,4 +69,25 @@ test('modelIdentity joins present fields and skips blanks', () => {
   assert.equal(modelIdentity({ format: 'GGUF', quantization: 'Q8_0' }), 'GGUF · Q8_0');
   assert.equal(modelIdentity({ publisher: 'google' }), 'google');
   assert.equal(modelIdentity({}), '');
+});
+
+// #20: servers that are not LM Studio report their window in their own field.
+test('servedWindow: Strata / llama.cpp meta.n_ctx is the running window', () => {
+  assert.deepEqual(servedWindow({ id: 'qwen', meta: { n_ctx: 65536 } }), { loaded: 65536, max: 65536 });
+  assert.deepEqual(servedWindow({ id: 'qwen', meta: { n_ctx: 8192, n_ctx_train: 131072 } }), { loaded: 8192, max: 131072 });
+});
+
+test('servedWindow: vLLM max_model_len and generic context_length', () => {
+  assert.deepEqual(servedWindow({ id: 'm', max_model_len: 32768 }), { loaded: 32768, max: 32768 });
+  assert.deepEqual(servedWindow({ id: 'm', context_length: '16384' }), { loaded: 16384, max: 16384 });
+  assert.deepEqual(servedWindow({ id: 'm', context_length: 16384, max_context_length: 262144 }), { loaded: 16384, max: 262144 });
+});
+
+test("servedWindow: llama.cpp /props when the model entry has nothing", () => {
+  assert.deepEqual(servedWindow({ id: 'm' }, { default_generation_settings: { n_ctx: 40960 } }), { loaded: 40960, max: 40960 });
+});
+
+test('servedWindow: nothing reported, nothing invented', () => {
+  assert.deepEqual(servedWindow({ id: 'm' }), {});
+  assert.deepEqual(servedWindow({ id: 'm', meta: { n_ctx: 0 }, context_length: 'n/a' }), {});
 });

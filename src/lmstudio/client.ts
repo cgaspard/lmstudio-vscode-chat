@@ -8,6 +8,7 @@ import type { ReasoningCapability } from '../core/effort';
 import { ProbeStatus } from '../core/health';
 import { diagnoseScheme } from '../core/scheme';
 import { log, logError } from '../logger';
+import { servedWindow } from '../core/models';
 
 /**
  * Whether a fetch failure came from our own AbortSignal.timeout rather than a
@@ -332,14 +333,35 @@ export class LMStudioClient {
       });
       if (res.ok) {
         const json = (await res.json()) as { data?: any[] };
-        return (json.data ?? [])
-          .filter((m) => m && !/embed/i.test(m.id))
-          .map((m): LMStudioModel => ({ id: m.id, displayName: prettyName(m.id), type: 'llm' }));
+        const arr = (json.data ?? []).filter((m) => m && !/embed/i.test(m.id));
+        // A single-model llama.cpp-style server keeps its window in /props.
+        const props = arr.length === 1 && !servedWindow(arr[0]).loaded ? await this.llamaProps() : undefined;
+        return arr.map((m): LMStudioModel => {
+          const w = servedWindow(m, props);
+          return {
+            id: m.id,
+            displayName: prettyName(m.id),
+            type: 'llm',
+            // A server that reports a running window is serving the model.
+            ...(w.loaded ? { state: 'loaded', loadedContextLength: w.loaded } : {}),
+            ...(w.max ? { maxContextLength: w.max } : {}),
+          };
+        });
       }
     } catch (err) {
       logError('listModels via /v1/models failed', err);
     }
     return [];
+  }
+
+  /** llama.cpp's `/props` (servers like llama-server and Strata); undefined elsewhere. */
+  private async llamaProps(): Promise<any> {
+    try {
+      const res = await fetch(`${this.rest}/props`, { signal: AbortSignal.timeout(3000), headers: this.headers() });
+      return res.ok ? await res.json() : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Find a single model's current metadata. */
