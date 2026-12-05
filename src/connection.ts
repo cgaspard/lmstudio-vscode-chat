@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { normalizeNewApiKey, resolveApiKeyEdit, type ApiKeyEdit } from './core/servers';
+import { normalizeNewApiKey, resolveApiKeyEdit, retargetSettingUrl, type ApiKeyEdit } from './core/servers';
 import { normalizeServerUrl } from './core/url';
 
 // Re-exported so existing importers keep the same entry point; the
@@ -21,6 +21,8 @@ function genId(): string {
 
 const SERVERS_KEY = 'lmstudioCode.servers';
 const ACTIVE_KEY = 'lmstudioCode.activeServer';
+/** The `lmStudioBaseUrl` setting (normalized) as last seen, so a change can be followed. */
+const SETTING_URL_KEY = 'lmstudioCode.settingUrl';
 
 function secretKey(id: string): string {
   return `lmstudioCode.apiKey.${id}`;
@@ -30,8 +32,43 @@ function secretKey(id: string): string {
 export class ServerRegistry {
   constructor(
     private readonly context: vscode.ExtensionContext,
-    private readonly defaultUrl: string,
+    private defaultUrl: string,
   ) {}
+
+  /**
+   * Follow the `lmStudioBaseUrl` setting (#9). Saved servers still pointing at
+   * the URL the setting last had move to its new value. `explicit` says the
+   * user set the setting themselves (not the default). Returns true when a
+   * saved server changed.
+   */
+  async syncSettingUrl(raw: string, explicit = false): Promise<boolean> {
+    const next = normalizeServerUrl(raw);
+    this.defaultUrl = raw;
+    let prev = this.context.globalState.get<string>(SETTING_URL_KEY);
+    if (prev === next) {
+      return false;
+    }
+    let changed = false;
+    if (!prev && explicit) {
+      // First run of a build that follows the setting. Someone who already
+      // changed it (and so hit #9) still has only the auto-seeded "Local"
+      // server on the old URL: treat that one as the setting's.
+      const servers = this.list();
+      if (servers.length === 1 && servers[0].name === 'Local' && !servers[0].hasApiKey) {
+        prev = servers[0].url;
+      }
+    }
+    if (prev) {
+      const servers = this.list();
+      const moved = retargetSettingUrl(servers, prev, next);
+      if (moved !== servers) {
+        await this.context.globalState.update(SERVERS_KEY, moved);
+        changed = true;
+      }
+    }
+    await this.context.globalState.update(SETTING_URL_KEY, next);
+    return changed;
+  }
 
   list(): LmServer[] {
     let servers = this.context.globalState.get<LmServer[]>(SERVERS_KEY);

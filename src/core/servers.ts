@@ -31,3 +31,17 @@ export function normalizeNewApiKey(apiKey: string | undefined): string | undefin
   const value = (apiKey ?? '').trim();
   return value || undefined;
 }
+
+/**
+ * The `lmStudioBaseUrl` setting seeds the first saved server. When the setting
+ * later changes (#9: a LAN server moved to a new IP), the servers that still
+ * carry the setting's previous URL follow it; servers the user added or edited
+ * by hand keep their own URL. Returns the same array when nothing matched.
+ * Both URLs must already be normalized.
+ */
+export function retargetSettingUrl<T extends { url: string }>(servers: T[], prev: string, next: string): T[] {
+  if (!prev || prev === next || !servers.some((s) => s.url === prev)) {
+    return servers;
+  }
+  return servers.map((s) => (s.url === prev ? { ...s, url: next } : s));
+}

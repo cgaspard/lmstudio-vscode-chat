@@ -21,6 +21,18 @@ export function activate(context: vscode.ExtensionContext): void {
   const cfg = getConfig();
   const servers = new ServerRegistry(context, cfg.lmStudioBaseUrl);
   const lmStudio = new LMStudioClient(servers.active().url);
+  // The setting seeds the server list; keep the seeded server following it (#9).
+  const followSettingUrl = async (): Promise<boolean> => {
+    const moved = await servers.syncSettingUrl(getConfig().lmStudioBaseUrl, settingUrlIsExplicit());
+    if (moved) {
+      const active = servers.active();
+      log(`lmStudioBaseUrl changed; saved server "${active.name}" now at ${active.url}`);
+      lmStudio.setApiKey(await servers.apiKeyFor(active.id));
+      lmStudio.setBaseUrl(active.url);
+    }
+    return moved;
+  };
+  void followSettingUrl();
   // Hydrate the active server's key early (SecretStorage is async, activate is
   // not). Consumers that spawn OpenCode re-resolve it themselves; this only
   // narrows the window where the shared client is keyless.
@@ -98,8 +110,13 @@ export function activate(context: vscode.ExtensionContext): void {
   // Restart the server if relevant settings change.
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('lmstudioCode.lmStudioBaseUrl')) {
+        // Move the saved server first, so the respawn bakes in the new URL.
+        log('lmStudioBaseUrl changed; restarting server on next use');
+        void followSettingUrl().finally(() => server?.dispose());
+        return;
+      }
       if (
-        e.affectsConfiguration('lmstudioCode.lmStudioBaseUrl') ||
         // MCP servers are baked into the engine's config when it starts, so a
         // change to ours — or VS Code's shared `mcp` setting — needs a restart
         // to take effect. (On-disk .mcp.json / .vscode/mcp.json edits are picked
@@ -147,4 +164,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
 export function deactivate(): void {
   server?.dispose();
+}
+
+/** Whether the user set `lmStudioBaseUrl` anywhere, rather than leaving the default. */
+function settingUrlIsExplicit(): boolean {
+  const i = vscode.workspace.getConfiguration('lmstudioCode').inspect<string>('lmStudioBaseUrl');
+  return i?.globalValue !== undefined || i?.workspaceValue !== undefined || i?.workspaceFolderValue !== undefined;
 }
