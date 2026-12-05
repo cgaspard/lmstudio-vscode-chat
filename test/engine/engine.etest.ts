@@ -16,6 +16,12 @@ import { ENGINE_CONFIG_DEFAULTS } from '../../src/opencode/engineConfig';
 import type { OpencodeEvent } from '../../src/opencode/protocol';
 import { OpencodeV2Client } from '../../src/opencode/v2client';
 import { FakeModel, MODEL, type Reply } from './fakeModel';
+import { OpencodeServerManager } from '../../src/opencode/serverManager';
+import { guardModelPorts } from '../../test-integration/modelPortGuard';
+
+// The engine's own LM Studio / Ollama / vLLM plugins poll their default local
+// ports whatever the config says; a test must never reach a real model server.
+const portGuard = guardModelPorts();
 
 const EXT = process.env.QA_EXT!;
 const ROOT = process.env.QA_ROOT!;
@@ -192,6 +198,9 @@ before(async () => {
 });
 
 after(async () => {
+  if (portGuard.blocked.length) {
+    console.log(`[engine-qa] refused ${portGuard.blocked.length} connection(s) to local model-server ports: ${[...new Set(portGuard.blocked)].join(', ')}`);
+  }
   stop.abort();
   client?.dispose();
   agentsClient?.dispose();
@@ -379,5 +388,69 @@ describe('engine QA (built opencode-sdk, scripted model)', () => {
     assert.ok(img, 'the image went back to the model');
     const [w, h] = imageSize(Buffer.from(img![2], 'base64'));
     assert.ok(w > 0 && w <= 2000 && h <= 2000, `downscaled to fit 2000x2000 (got ${w}x${h})`);
+  });
+});
+
+// Runs last: it stops the shared engine above and starts its own through the
+// extension's real server manager, over the same private root.
+describe('a model that appears after start (#14)', () => {
+  const NEW_MODEL = 'qa/new-model';
+  const listed = [MODEL];
+  const fakeLmStudio = {
+    getBaseUrl: () => model.url,
+    getApiKey: () => undefined,
+    listModels: async () =>
+      listed.map((id) => ({ id, displayName: id, state: 'loaded', loadedContextLength: 65536, maxContextLength: 65536, toolUse: true })),
+  };
+  let mgr: OpencodeServerManager;
+
+  before(async () => {
+    stop.abort();
+    client?.dispose();
+    agentsClient?.dispose();
+    await host?.close();
+    client = agentsClient = host = undefined as never;
+    mgr = new OpencodeServerManager({} as never, fakeLmStudio as never, EXT, ROOT);
+  });
+
+  after(() => mgr?.dispose());
+
+  it('the manager knows which models the running engine was started with', async () => {
+    await mgr.start();
+    assert.ok(mgr.hasModel(MODEL), 'a model listed at start is declared');
+    assert.ok(!mgr.hasModel(NEW_MODEL), 'one that appears later is not');
+    // The bug itself: the running engine refuses a model it was not started with.
+    const { client: c } = await mgr.start();
+    const evs: OpencodeEvent[] = [];
+    const ac = new AbortController();
+    void c.subscribeEvents((e) => evs.push(e), ac.signal);
+    const sid = (await c.createSession('qa-14-before')).id;
+    let thrown = '';
+    await c
+      .promptAsync(sid, { model: { providerID: PANEL_PROVIDER, modelID: NEW_MODEL }, parts: [{ type: 'text', text: 'hi' }] })
+      .catch((err: unknown) => (thrown = String(err)));
+    await until('a refusal', () => thrown || evs.some((e) => e.type === 'session.error' && sidOf(e) === sid), 20000);
+    ac.abort();
+    const why = thrown || JSON.stringify(evs.find((e) => e.type === 'session.error')?.properties);
+    assert.match(why, /not ?found|ModelNotFound|unavailable|no-route/i, `refused as unknown: ${why.slice(0, 200)}`);
+  });
+
+  it('after the restart the bridge does for an undeclared model, the engine runs it', async () => {
+    listed.push(NEW_MODEL);
+    const { client: c } = await mgr.restart();
+    assert.ok(mgr.hasModel(NEW_MODEL), 'the restarted engine declares the new model');
+    const evs: OpencodeEvent[] = [];
+    const ac = new AbortController();
+    void c.subscribeEvents((e) => evs.push(e), ac.signal);
+    model.script = () => ({ text: 'QA-NEW-MODEL-REPLY' });
+    const sid = (await c.createSession('qa-14')).id;
+    await c.promptAsync(sid, { model: { providerID: PANEL_PROVIDER, modelID: NEW_MODEL }, parts: [{ type: 'text', text: 'hi' }] });
+    await until('idle', () => evs.some((e) => e.type === 'session.idle' && sidOf(e) === sid), 30000);
+    ac.abort();
+    assert.deepEqual(evs.filter((e) => e.type === 'session.error' && sidOf(e) === sid), [], 'no ProviderModelNotFoundError');
+    assert.ok(
+      evs.some((e) => e.type === 'message.part.updated' && (e.properties as any).part.text === 'QA-NEW-MODEL-REPLY'),
+      'the new model answered',
+    );
   });
 });

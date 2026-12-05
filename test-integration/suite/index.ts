@@ -3,6 +3,7 @@
 import * as path from 'node:path';
 import { glob } from 'glob';
 import Mocha from 'mocha';
+import { guardModelPorts } from '../modelPortGuard';
 import * as vscode from 'vscode';
 
 /**
@@ -31,6 +32,12 @@ export async function run(): Promise<void> {
   // ITEST_GREP runs a single suite — the live LM Studio one reloads real models
   // and is far too slow to sit through when you only want the rest.
   let restore: unknown;
+  // A run without the live suite must not reach a real LM Studio / Ollama /
+  // vLLM on this machine: the engine's own provider plugins poll their default
+  // ports whatever the panel's config says. Only the live suite talks to one.
+  const grep = process.env.ITEST_GREP;
+  const runsLive = !grep || (process.env.ITEST_INVERT ? !/live/i.test(grep) : /live/i.test(grep));
+  const guard = runsLive ? undefined : guardModelPorts();
   const mocha = new Mocha({
     ui: 'bdd',
     color: true,
@@ -56,7 +63,14 @@ export async function run(): Promise<void> {
   // not promise an order of its own.
   const files = (await glob('**/*.itest.js', { cwd: testsRoot })).sort();
   files.forEach((f) => mocha.addFile(path.resolve(testsRoot, f)));
-  await new Promise<void>((resolve, reject) => {
-    mocha.run((failures) => (failures ? reject(new Error(`${failures} test(s) failed`)) : resolve()));
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      mocha.run((failures) => (failures ? reject(new Error(`${failures} test(s) failed`)) : resolve()));
+    });
+  } finally {
+    if (guard?.blocked.length) {
+      console.log(`[itest] refused ${guard.blocked.length} connection(s) to local model-server ports: ${[...new Set(guard.blocked)].join(', ')}`);
+    }
+    guard?.uninstall();
+  }
 }
