@@ -66,7 +66,7 @@ export async function postToHost(message: Record<string, unknown>): Promise<void
 }
 
 /** Press a key on the composer (or `selector`), e.g. Enter with altKey to queue. */
-export async function keydown(key: string, mods: { altKey?: boolean; shiftKey?: boolean; selector?: string } = {}): Promise<boolean> {
+export async function keydown(key: string, mods: { altKey?: boolean; shiftKey?: boolean; isComposing?: boolean; keyCode?: number; selector?: string } = {}): Promise<boolean> {
   return (await exec({ __test__: 'keydown', key, ...mods })).ok;
 }
 

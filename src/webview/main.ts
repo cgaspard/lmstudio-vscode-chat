@@ -527,6 +527,11 @@ function build(): void {
     onSend();
   });
   inputEl.addEventListener('keydown', (e) => {
+    // IMEs own their confirmation and navigation keys, including legacy
+    // events reporting keyCode 229 instead of isComposing.
+    if (e.isComposing || e.keyCode === 229) {
+      return;
+    }
     // While the slash-command menu is open it owns the arrow / tab / esc keys.
     if (slashMenuOpen()) {
       if (e.key === 'ArrowDown') {
@@ -709,6 +714,9 @@ function build(): void {
     }
   });
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) {
+      return;
+    }
     if (e.key === 'Escape') {
       if (document.getElementById('lightbox')) {
         closeLightbox();
@@ -3960,7 +3968,7 @@ function installTestHook(): void {
         // exercise shortcuts like Alt+Enter the way a user presses them.
         const el = (m.selector ? document.querySelector(m.selector as string) : inputEl) as HTMLElement | null;
         el?.dispatchEvent(
-          new KeyboardEvent('keydown', { key: String(m.key), altKey: !!m.altKey, shiftKey: !!m.shiftKey, bubbles: true, cancelable: true }),
+          new KeyboardEvent('keydown', { key: String(m.key), altKey: !!m.altKey, shiftKey: !!m.shiftKey, isComposing: !!m.isComposing, keyCode: Number(m.keyCode ?? 0), bubbles: true, cancelable: true }),
         );
         reply({ ok: !!el });
       } else if (m.__test__ === 'setInput') {
