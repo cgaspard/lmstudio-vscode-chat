@@ -15,7 +15,7 @@ Powered by the open-source [**OpenCode**](https://opencode.ai) agent, bundled ri
 ## The agent
 
 - **Real tools** — reads files, writes edits, runs shell commands, searches your codebase. Every step shows up as a tool card you can expand.
-- **You stay in control** — inline permission prompts with *Allow once*, *Allow always*, or *Deny*, plus a permissions picker in the composer: *Auto* (the default — safe actions run on their own; outside-the-workspace access and `.env` reads ask first), *Manual* (every tool call asks), or *Bypass* (nothing asks — for workspaces you trust).
+- **You stay in control** — inline permission prompts with *Allow once*, *Allow always*, or *Deny*, plus a permissions picker in the composer: *Auto* (the default — safe actions run on their own; outside-the-workspace access and `.env` reads ask first), *Ask before edits* (like Auto, but every file edit shows its diff and waits for *Apply* or *Reject*), *Manual* (every tool call asks), or *Bypass* (nothing asks — for workspaces you trust).
 - **Build or plan mode** — `build` edits your code; `plan` is strictly read-only for when you just want a strategy.
 - **Live todo list** — the agent's plan renders as a checklist that ticks off in place as it works, with a progress count.
 - **See it think** — reasoning models get collapsible *Thinking* blocks, folded away with how long the model thought once a turn ends. Toggle *Show reasoning* in the behavior menu to hide them without changing how the model works.
@@ -25,8 +25,8 @@ Powered by the open-source [**OpenCode**](https://opencode.ai) agent, bundled ri
 ## Agents — specialists you define
 
 - **Bring your own agent** — drop a `.opencode/agent/<name>.md` in your workspace (YAML frontmatter + a body that becomes its system prompt) and it shows up in the agent picker. Each agent can pin its own model, restrict which tools it may use, and set its own reasoning effort.
-- **`mode` decides who reaches it** — `primary` puts it in your picker; `subagent` keeps it out of the picker and lets *the model* delegate to it through the built-in task tool when your request matches its `description`; `all` does both.
-- **Delegation saves context, it doesn't spend it** — a subagent runs in its own session with its own context window and returns only its answer, so a long search doesn't fill up the conversation you're having.
+- **`mode` decides who reaches it** — `primary` puts it in your picker; `subagent` keeps it out of the picker and lets *the model* delegate to it through the built-in subagent tool when your request matches its `description`; `all` does both.
+- **Delegation saves context, it doesn't spend it** — a subagent runs in the background in its own session with its own context window and returns only its answer, so a long search doesn't fill up the conversation you're having. The turn stays open until its report is in, and Stop cancels it.
 - **`/agents`** shows both halves — what you can select, and what the model can delegate to. **`/agents new <name>`** scaffolds a definition and opens it.
 - Heads up: new agents are picked up when the OpenCode server restarts, and delegation depends on your local model reliably calling tools — smaller models may just answer directly instead.
 

@@ -1,0 +1,23 @@
+version: 0.37.0
+date: 2026-12-04
+highlights:
+  - Fixes for the bugs reported on GitHub (#9, #13, #14, #17, #18, #19, #20), plus the most requested feature, reviewing edits before they apply (#16).
+  - The embedded engine moves to OpenCode 2.4.5. Subagents now work in the background while the main agent carries on.
+  - This is a pre-release. If something that worked in 0.35 breaks, please open an issue, and switch back with "Switch to Release Version".
+added:
+  - An "Ask before edits" permission mode (in the composer's permissions picker). It works like Auto, but every file edit stops first and shows its diff, with Apply, Apply all edits and Reject (#16).
+  - Skills are back in the slash menu. Picking one runs it with the skill attached (#13).
+  - While the engine compacts a long conversation, the activity line says so instead of sitting silent, which on a slow model can last minutes (#17).
+changed:
+  - The engine is OpenCode 2.4.5 (`@opencode/sdk`), up from 2.2.6. Subagents run in the background. The turn stays open ("Waiting for subagent …") until their report is in, the subagent's row shows the report, and Stop cancels them.
+  - Picking a command or skill from the slash menu fills it into the composer so you can add arguments, and Enter runs it. It used to run at once with no arguments (#13).
+  - The panel does not read CLAUDE.md files (OpenCode 2.3+ started to), and leaves OpenCode's new automations off. AGENTS.md is still read.
+fixed:
+  - Changing the `lmstudioCode.lmStudioBaseUrl` setting now moves the panel to the new address. The setting used to seed the saved server only once, so a LAN server with a new IP kept being dialled at the old one (#9).
+  - A model downloaded or first loaded after the panel started no longer fails with "Model not found / ProviderModelNotFoundError" until VS Code restarts. The engine restarts once to pick it up (#14).
+  - The engine no longer fails to start with EISDIR when the system temp folder is on a RAM disk (#18).
+  - Pressing Enter to confirm a Japanese (or any input-method) conversion no longer sends the message (#19).
+  - The context meter and compaction limit use the real window for OpenAI-compatible servers that aren't LM Studio, such as Strata, llama.cpp and vLLM, instead of a guess (#20).
+  - Blank message bars no longer appear in the chat (#17).
+  - Shell commands no longer depend on an `opencode-pty` program being on your PATH.
+removed: []
