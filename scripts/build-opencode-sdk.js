@@ -91,7 +91,10 @@ const patches = {
     build.onLoad({ filter: /@opencode[\\/]util[\\/]dist[\\/]global-roots\.js$/ }, async (args) => {
       const src = await fs.promises.readFile(args.path, 'utf8');
       const anchor = 'const home = os.homedir();';
-      if (!src.includes(anchor) || !src.includes('process.env.XDG_DATA_HOME')) {
+      // tmp too: os.tmpdir() can be a Windows RAM disk whose driver fails
+      // realpath, which stopped the engine from starting at all (#18).
+      const tmpAnchor = 'tmp: path.join(os.tmpdir(), app),';
+      if (!src.includes(anchor) || !src.includes('process.env.XDG_DATA_HOME') || !src.includes(tmpAnchor)) {
         throw new Error('@opencode/util global-roots.js changed upstream; update the roots patch');
       }
       const inject =
@@ -99,7 +102,26 @@ const patches = {
         'const __xdg = { XDG_DATA_HOME: __roots.data, XDG_CACHE_HOME: __roots.cache, XDG_CONFIG_HOME: __roots.config, XDG_STATE_HOME: __roots.state };\n';
       const out = src
         .replace(anchor, `${inject}${anchor}`)
-        .replace(/process\.env\.(XDG_[A-Z_]+)/g, '(__xdg.$1 ?? process.env.$1)');
+        .replace(/process\.env\.(XDG_[A-Z_]+)/g, '(__xdg.$1 ?? process.env.$1)')
+        .replace(tmpAnchor, 'tmp: path.join(__roots.tmp ?? os.tmpdir(), app),');
+      return { contents: out, loader: 'js' };
+    });
+
+    // global.js canonicalizes the tmp dir with fs.promises.realpath, which on
+    // Windows goes through GetFinalPathNameByHandle. Some RAM-disk drivers
+    // reject that (EISDIR, #18), and a rejection there fails the engine's
+    // Global layer, so the engine never starts. Fall back to the JS realpath
+    // (it walks the path with lstat), then to the path as it is.
+    build.onLoad({ filter: /@opencode[\\/]util[\\/]dist[\\/]global\.js$/ }, async (args) => {
+      const src = await fs.promises.readFile(args.path, 'utf8');
+      const target = 'fs.promises.realpath(service.tmp)';
+      if (!src.includes(target)) {
+        throw new Error('@opencode/util global.js changed upstream; update the tmp-realpath patch');
+      }
+      const out = src.replace(
+        target,
+        `${target}.catch(() => { try { return fs.realpathSync(service.tmp); } catch { return service.tmp; } })`,
+      );
       return { contents: out, loader: 'js' };
     });
 

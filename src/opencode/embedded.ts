@@ -89,6 +89,10 @@ function rootsFor(paths: EmbeddedPaths): Record<string, string> {
     cache: path.join(paths.root, 'cache'),
     config: path.join(paths.root, 'config'),
     state: path.join(paths.root, 'state'),
+    // The engine's scratch dir (images, videos, shell output). Not
+    // os.tmpdir(): on Windows that can be a RAM disk whose driver fails
+    // realpath, and the engine then never started (#18).
+    tmp: path.join(paths.root, 'tmp'),
   };
 }
 

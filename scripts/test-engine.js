@@ -54,6 +54,10 @@ async function main() {
     const bin = path.join(tmp, 'bin');
     fs.mkdirSync(bin);
     const marker = path.join(tmp, 'opencode-pty-started');
+    // The engine must keep its scratch files under its private root (#18):
+    // give the run its own system temp dir so the test can check it stays empty.
+    const systmp = path.join(tmp, 'systmp');
+    fs.mkdirSync(systmp);
     if (process.platform === 'win32') {
       fs.writeFileSync(path.join(bin, 'opencode-pty.cmd'), `@echo off\r\necho started > "${marker}"\r\nexit /b 1\r\n`);
     } else {
@@ -71,6 +75,10 @@ async function main() {
         QA_ROOT: path.join(tmp, 'engine'),
         QA_WORK: path.join(tmp, 'work'),
         QA_PTY_MARKER: marker,
+        QA_SYSTMP: systmp,
+        TMPDIR: systmp,
+        TEMP: systmp,
+        TMP: systmp,
       },
     });
     process.exitCode = res.status ?? 1;
