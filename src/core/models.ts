@@ -81,20 +81,26 @@ const positive = (v: unknown): number | undefined => {
  * running window and `meta.n_ctx_train` for the model's maximum; vLLM
  * `max_model_len`; others `context_length` / `max_context_length` /
  * `context_window`. `props` is llama.cpp's `/props`, whose
- * `default_generation_settings.n_ctx` is the running window of a single-model
- * server. Without any of these the panel falls back to the configured minimum
+ * `default_generation_settings.n_ctx` is the window one request gets (one
+ * slot's share under `--parallel`), and wins when it is smaller. Without any of these the panel falls back to the configured minimum
  * (#20: a 65K Strata window showed as 32K).
  */
 export function servedWindow(entry: any, props?: any): ServedWindow {
   const meta = entry?.meta ?? {};
-  const loaded =
+  const reported =
     positive(meta.n_ctx) ??
     positive(entry?.max_model_len) ??
     positive(entry?.loaded_context_length) ??
     positive(entry?.context_length) ??
-    positive(entry?.context_window) ??
-    positive(props?.default_generation_settings?.n_ctx) ??
-    positive(props?.n_ctx);
-  const max = positive(entry?.max_context_length) ?? positive(meta.n_ctx_train) ?? loaded;
+    positive(entry?.context_window);
+  // What one request gets on a llama.cpp server. Started with `--parallel N`,
+  // it splits its window into N slots, and `/props` reports one slot's share
+  // (or the total and the slot count); the total alone would overstate what a
+  // request can use N times.
+  const total = positive(props?.n_ctx);
+  const slots = positive(props?.total_slots);
+  const slot = positive(props?.default_generation_settings?.n_ctx) ?? (total && slots ? Math.floor(total / slots) : total);
+  const loaded = reported && slot ? Math.min(reported, slot) : (reported ?? slot);
+  const max = positive(entry?.max_context_length) ?? positive(meta.n_ctx_train) ?? reported ?? loaded;
   return { ...(loaded ? { loaded } : {}), ...(max ? { max: Math.max(max, loaded ?? 0) } : {}) };
 }

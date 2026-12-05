@@ -87,6 +87,16 @@ test("servedWindow: llama.cpp /props when the model entry has nothing", () => {
   assert.deepEqual(servedWindow({ id: 'm' }, { default_generation_settings: { n_ctx: 40960 } }), { loaded: 40960, max: 40960 });
 });
 
+// #20 follow-up: llama-server --parallel N splits its window into N slots, so
+// one request gets a slot's share. The total in meta.n_ctx would overstate it.
+test('servedWindow: a llama.cpp slot share from /props wins over the total (#20)', () => {
+  const entry = { id: 'qwen', meta: { n_ctx: 262144, n_ctx_train: 262144 } };
+  assert.deepEqual(servedWindow(entry, { default_generation_settings: { n_ctx: 65536 }, total_slots: 4 }), { loaded: 65536, max: 262144 });
+  assert.deepEqual(servedWindow({ id: 'm' }, { n_ctx: 131072, total_slots: 2 }), { loaded: 65536, max: 65536 });
+  // A /props window larger than what the entry reports does not raise it.
+  assert.deepEqual(servedWindow({ id: 'm', meta: { n_ctx: 8192 } }, { default_generation_settings: { n_ctx: 32768 } }), { loaded: 8192, max: 8192 });
+});
+
 test('servedWindow: nothing reported, nothing invented', () => {
   assert.deepEqual(servedWindow({ id: 'm' }), {});
   assert.deepEqual(servedWindow({ id: 'm', meta: { n_ctx: 0 }, context_length: 'n/a' }), {});

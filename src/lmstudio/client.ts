@@ -334,8 +334,11 @@ export class LMStudioClient {
       if (res.ok) {
         const json = (await res.json()) as { data?: any[] };
         const arr = (json.data ?? []).filter((m) => m && !/embed/i.test(m.id));
-        // A single-model llama.cpp-style server keeps its window in /props.
-        const props = arr.length === 1 && !servedWindow(arr[0]).loaded ? await this.llamaProps() : undefined;
+        // A single-model llama.cpp-style server keeps its per-request window in
+        // /props: asked when the entry reports none, or looks like llama.cpp
+        // (`meta`), whose total may be split across --parallel slots.
+        const props =
+          arr.length === 1 && (arr[0].meta || !servedWindow(arr[0]).loaded) ? await this.llamaProps() : undefined;
         return arr.map((m): LMStudioModel => {
           const w = servedWindow(m, props);
           return {
