@@ -95,6 +95,8 @@ export class ChatBridge {
   private client: OpencodeV2Client | undefined;
   private currentSessionID: string | null = null;
   private currentModel: string | null = null;
+  /** Skill name → id, for the skills offered in the slash menu (#13). */
+  private skillIds = new Map<string, string>();
   private agent: string;
   /** Last agent roster from GET /agent, for the picker and overhead math. */
   private lastAgents: OpencodeAgent[] = [];
@@ -1143,6 +1145,22 @@ export class ChatBridge {
         source: c.source === 'skill' ? 'skill' : 'command',
         takesArgs: commandTakesArgs(c.hints),
       }));
+      // OpenCode 2 lists skills apart from commands; offer them in the menu
+      // too, run through a prompt that attaches the skill (#13).
+      const skills = await this.client.listSkills().catch((err: unknown) => {
+        logError('listing skills for the slash menu', err);
+        return [];
+      });
+      const taken = new Set(commands.map((c) => c.name));
+      this.skillIds = new Map();
+      for (const sk of skills) {
+        const id = String((sk as { id?: unknown }).id ?? sk.name);
+        if (!sk.name || taken.has(sk.name)) {
+          continue;
+        }
+        this.skillIds.set(sk.name, id);
+        commands.push({ name: sk.name, description: sk.description ?? '', source: 'skill', takesArgs: true });
+      }
       this.post({ type: 'commands', commands });
     } catch (err) {
       logError('GET /command failed', err);
@@ -1162,6 +1180,7 @@ export class ChatBridge {
     if (!this.currentModel) {
       throw new Error('No LM Studio model selected.');
     }
+    await this.ensureModelDeclared();
     await this.ensureSession();
     const cfg = getConfig();
     if (cfg.autoEnsureContext) {
@@ -1173,8 +1192,10 @@ export class ChatBridge {
       this.post({ type: 'status', text: '' });
     }
     this.post({ type: 'busy', busy: true });
+    const skill = this.skillIds.get(command);
     await this.client.runCommand(this.currentSessionID!, {
       command,
+      ...(skill ? { skill } : {}),
       ...(args ? { arguments: args } : {}),
       agent: this.agent,
       model: `lmstudio/${this.currentModel}`,
@@ -1649,6 +1670,27 @@ export class ChatBridge {
    * Called right before the first prompt of a fresh chat — this is the moment a
    * "New chat" actually becomes a real session (and thus a history entry).
    */
+  /**
+   * The engine only knows the models LM Studio listed when it started, and
+   * refuses any other id (ProviderModelNotFoundError, #14). A model downloaded
+   * or first loaded since then gets a respawn so it is declared, rather than
+   * failing until VS Code is restarted.
+   */
+  private async ensureModelDeclared(): Promise<void> {
+    const model = this.currentModel;
+    if (!model || this.deps.server.hasModel(model)) {
+      return;
+    }
+    log(`model ${model} is not in the running engine's config; restarting it`);
+    this.post({ type: 'status', text: 'New model found — restarting OpenCode…' });
+    await this.deps.server.restart();
+    await this.reconnect();
+    this.post({ type: 'status', text: '' });
+    if (!this.client) {
+      throw new Error('OpenCode server is not running.');
+    }
+  }
+
   private async ensureSession(): Promise<void> {
     if (this.currentSessionID || !this.client) {
       return;
@@ -1933,6 +1975,7 @@ export class ChatBridge {
     // Last word on what's actually open, so a file closed since the last editor
     // event can never ride along on the prompt.
     this.pruneClosedContext();
+    await this.ensureModelDeclared();
     // Lazily create the server session on the first message of a fresh chat, so
     // an untouched "New chat" never exists server-side (and never shows in
     // history).

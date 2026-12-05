@@ -574,6 +574,12 @@ body {
   font-size: 13px;
   margin-bottom: 6px;
 }
+.perm-diff {
+  margin: 0 0 8px;
+  max-height: 320px;
+  overflow: auto;
+  border-radius: 6px;
+}
 .perm-detail {
   margin: 0 0 8px;
   padding: 8px;

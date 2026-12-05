@@ -10,6 +10,7 @@ test('normalizePermissionMode accepts the known modes and falls back on garbage'
   assert.equal(normalizePermissionMode('default'), 'default');
   assert.equal(normalizePermissionMode('strict'), 'strict');
   assert.equal(normalizePermissionMode('bypass'), 'bypass');
+  assert.equal(normalizePermissionMode('edits'), 'edits');
   // settings.json is hand-editable
   assert.equal(normalizePermissionMode('yolo'), 'default');
   assert.equal(normalizePermissionMode(''), 'default');
@@ -19,6 +20,10 @@ test('normalizePermissionMode accepts the known modes and falls back on garbage'
 
 test('default mode pre-allows questions and asks before leaving the workspace', () => {
   assert.deepEqual(opencodePermission('default'), { question: 'allow', external_directory: 'ask' });
+});
+
+test('edits mode is default plus an ask before every file change (#16)', () => {
+  assert.deepEqual(opencodePermission('edits'), { question: 'allow', external_directory: 'ask', edit: 'ask' });
 });
 
 test('bypass mode is a single wildcard allow (what a bare "allow" normalizes to)', () => {
@@ -34,7 +39,7 @@ test('strict mode asks for everything but keeps question interactive', () => {
 });
 
 test('no mode ever emits deny (a blanket deny would strip tools from the model)', () => {
-  for (const mode of ['default', 'strict', 'bypass'] as const) {
+  for (const mode of ['default', 'edits', 'strict', 'bypass'] as const) {
     const values: string[] = Object.values(opencodePermission(mode));
     assert.ok(values.every((v) => v !== 'deny'));
   }
@@ -44,4 +49,5 @@ test('permissionModeLabel names every mode', () => {
   assert.equal(permissionModeLabel('bypass'), 'Bypass');
   assert.equal(permissionModeLabel('strict'), 'Manual');
   assert.equal(permissionModeLabel('default'), 'Auto');
+  assert.equal(permissionModeLabel('edits'), 'Ask before edits');
 });

@@ -9,9 +9,9 @@
  * so the wildcard must come first and per-tool overrides after it.
  */
 
-export type PermissionMode = 'default' | 'strict' | 'bypass';
+export type PermissionMode = 'default' | 'edits' | 'strict' | 'bypass';
 
-export const PERMISSION_MODES: readonly PermissionMode[] = ['default', 'strict', 'bypass'];
+export const PERMISSION_MODES: readonly PermissionMode[] = ['default', 'edits', 'strict', 'bypass'];
 
 /** Settings.json is hand-editable, so an unknown mode must not reach the wire. */
 export function normalizePermissionMode(value: unknown): PermissionMode {
@@ -29,6 +29,8 @@ export function normalizePermissionMode(value: unknown): PermissionMode {
  *   explicitly to keep that promise. `question` is allowed because the
  *   question picker IS the interaction; an approval gate before it would ask
  *   permission to ask.
+ * - edits: as default, and every file change (edit, write, patch: OpenCode's
+ *   `edit` action) asks first, showing its diff (#16).
  * - strict: every tool call prompts (except `question`, per the above).
  * - bypass: the wildcard allows everything — no approval prompts at all.
  *   `deny` is never emitted: a blanket deny would remove tools from the
@@ -40,6 +42,8 @@ export function opencodePermission(mode: PermissionMode): Record<string, 'allow'
       return { '*': 'allow' };
     case 'strict':
       return { '*': 'ask', question: 'allow' };
+    case 'edits':
+      return { question: 'allow', external_directory: 'ask', edit: 'ask' };
     default:
       return { question: 'allow', external_directory: 'ask' };
   }
@@ -53,6 +57,8 @@ export function permissionModeLabel(mode: PermissionMode): string {
       return 'Bypass';
     case 'strict':
       return 'Manual';
+    case 'edits':
+      return 'Ask before edits';
     default:
       return 'Auto';
   }

@@ -527,6 +527,13 @@ function build(): void {
     onSend();
   });
   inputEl.addEventListener('keydown', (e) => {
+    // An input method (Japanese, Chinese, Korean…) is composing: its Enter
+    // confirms the conversion and its arrows pick a candidate. None of it is
+    // ours, or confirming a word would send the message (#19). keyCode 229 covers
+    // engines that report the composing key without isComposing.
+    if (isImeKey(e)) {
+      return;
+    }
     // While the slash-command menu is open it owns the arrow / tab / esc keys.
     if (slashMenuOpen()) {
       if (e.key === 'ArrowDown') {
@@ -709,7 +716,7 @@ function build(): void {
     }
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !isImeKey(e)) {
       if (document.getElementById('lightbox')) {
         closeLightbox();
         return;
@@ -721,6 +728,11 @@ function build(): void {
   });
   renderAgents();
   renderPermissionMode();
+}
+
+/** A key event that belongs to an input method's composition, not to the panel. */
+function isImeKey(e: KeyboardEvent): boolean {
+  return e.isComposing || e.keyCode === 229;
 }
 
 /**
@@ -754,10 +766,11 @@ const PERM_MODES: Array<{
   value: PermissionMode;
   label: string;
   chip: string;
-  ico: 'zap' | 'lock' | 'unlock';
+  ico: 'zap' | 'lock' | 'unlock' | 'pencil';
   meta: string;
 }> = [
   { value: 'default', label: 'Auto', chip: 'Auto', ico: 'zap', meta: 'safe actions run on their own, risky ones ask you' },
+  { value: 'edits', label: 'Ask before edits', chip: 'Edits', ico: 'pencil', meta: 'like Auto, and every file change shows its diff and asks you first' },
   { value: 'strict', label: 'Manual', chip: 'Manual', ico: 'lock', meta: 'every action asks you first' },
   { value: 'bypass', label: 'Bypass', chip: 'Bypass', ico: 'unlock', meta: 'nothing asks — everything runs' },
 ];
@@ -803,6 +816,9 @@ function permissionModeChip(mode: PermissionMode): string {
   const label = `Permissions: ${permissionModeLabel(mode)}`;
   if (mode === 'bypass') {
     return `🔓 ${label} — every tool call is auto-approved, including shell commands. Applies from the next message (the agent server restarts).`;
+  }
+  if (mode === 'edits') {
+    return `${label} — every file change shows its diff and asks before it is made. Applies from the next message (the agent server restarts).`;
   }
   if (mode === 'strict') {
     return `🔒 ${label} — every tool call needs your approval. Applies from the next message (the agent server restarts).`;
@@ -1294,9 +1310,10 @@ function acceptSlashCommand(cmd?: SlashCommand): void {
   if (!chosen) {
     return;
   }
-  // A server command that takes arguments: don't fire yet — fill the input so
-  // the user can type the arguments, then press Enter.
-  if (chosen.server?.takesArgs) {
+  // A server command or skill: don't fire yet — fill the input so the user can
+  // type arguments, then press Enter (#13). The engine does not say which
+  // commands take arguments, so every one gets the chance, as in OpenCode's TUI.
+  if (chosen.server) {
     inputEl.value = chosen.name + ' ';
     inputEl.focus();
     autoGrow();
@@ -2527,6 +2544,9 @@ function upsertPart(part: Part): void {
     return;
   }
   const role = roleByMessage.get(part.messageID) ?? 'assistant';
+  if (role === 'user' && part.type === 'text' && !String((part as { text?: string }).text ?? '').trim() && !messageEls.has(part.messageID)) {
+    return; // nothing to show yet: no empty bubble (#17)
+  }
   // The first assistant turn after a compaction marker is the summarizer
   // generating the summary — suppress it (its reasoning + template aren't chat).
   if (shouldSuppressMessage(compaction, part.messageID, role)) {
@@ -2945,14 +2965,24 @@ function renderPermission(req: any): void {
   card.className = 'perm-card';
   const meta = req.metadata ?? {};
   const detail = meta.command || meta.filePath || (req.patterns || []).join(', ') || '';
+  // A file change carries its patch: show it, so the change is reviewed
+  // before it lands rather than after (#16).
+  const diff = typeof meta.diff === 'string' && meta.diff ? buildEditDiff('edit', { metadata: { diff: meta.diff } }) : null;
+  const once = diff ? 'Apply' : 'Allow once';
+  const always = diff ? 'Apply all edits' : 'Allow always';
+  const reject = diff ? 'Reject' : 'Deny';
   card.innerHTML = `
-    <div class="perm-head">Permission required: <b>${escapeHtml(req.permission ?? 'action')}</b></div>
-    ${detail ? `<pre class="perm-detail">${escapeHtml(String(detail))}</pre>` : ''}
+    <div class="perm-head">${diff ? 'Review this change' : `Permission required: <b>${escapeHtml(req.permission ?? 'action')}</b>`}</div>
+    ${detail ? `<pre class="perm-detail">${escapeHtml(String(detail))}${diff ? ` <span class="diffchip"><span class="add">+${diff.added}</span> <span class="del">−${diff.removed}</span></span>` : ''}</pre>` : ''}
     <div class="perm-actions">
-      <button class="perm-btn allow-once">Allow once</button>
-      <button class="perm-btn allow-always">Allow always</button>
-      <button class="perm-btn reject">Deny</button>
+      <button class="perm-btn allow-once">${once}</button>
+      <button class="perm-btn allow-always">${always}</button>
+      <button class="perm-btn reject">${reject}</button>
     </div>`;
+  if (diff) {
+    diff.el.classList.add('perm-diff');
+    card.insertBefore(diff.el, card.querySelector('.perm-actions'));
+  }
   const respond = (response: 'once' | 'always' | 'reject') => {
     post({ type: 'permission', sessionID: req.sessionID, permissionID: req.id, response });
     dismissCard(card);
@@ -3522,11 +3552,13 @@ function renderConversationInner(messages: MessageWithParts[]): void {
     }
     const times = (m.info as any).time ?? {};
     msgTimeHint = Number(times.created) || 0;
-    ensureMessageEl(m.info.id, m.info.role);
-    msgTimeHint = 0;
+    if (m.info.role !== 'user') {
+      ensureMessageEl(m.info.id, m.info.role); // a user bubble waits for a visible part (#17)
+    }
     for (const part of m.parts) {
       upsertPart(part);
     }
+    msgTimeHint = 0;
     // Loaded turns have no live rate data, but they do have completion times —
     // stamp them so history reads on a timeline. Tool rows carry their own
     // times, so only a turn WITHOUT them needs a message-level stamp; adding
@@ -3646,7 +3678,12 @@ function handleEvent(event: OpencodeEvent): void {
         if (shouldSuppressMessage(compaction, info.id, info.role)) {
           break;
         }
-        ensureMessageEl(info.id, info.role);
+        // A user bubble waits for its first visible part: a message that only
+        // carries a compaction marker or synthetic text must not leave an empty
+        // bar in the chat (#17).
+        if (info.role !== 'user') {
+          ensureMessageEl(info.id, info.role);
+        }
         if (info.role === 'assistant') {
           // A real assistant turn after compaction has begun (the summarizer
           // turn was suppressed above), so the post-compaction state is now
@@ -3712,6 +3749,13 @@ function handleEvent(event: OpencodeEvent): void {
         setBusy(true);
       } else {
         showWorking('Working…');
+      }
+      break;
+    case 'session.compacting':
+      // Compaction runs a whole summarizing pass first, which can take minutes
+      // on a slow model: say so instead of a silent stall (#17).
+      if (state.busy) {
+        showWorking(p.done ? 'Working…' : 'Compacting the conversation to free up context…');
       }
       break;
     case 'session.background': {
@@ -3986,7 +4030,7 @@ function installTestHook(): void {
         // exercise shortcuts like Alt+Enter the way a user presses them.
         const el = (m.selector ? document.querySelector(m.selector as string) : inputEl) as HTMLElement | null;
         el?.dispatchEvent(
-          new KeyboardEvent('keydown', { key: String(m.key), altKey: !!m.altKey, shiftKey: !!m.shiftKey, bubbles: true, cancelable: true }),
+          new KeyboardEvent('keydown', { key: String(m.key), altKey: !!m.altKey, shiftKey: !!m.shiftKey, isComposing: !!m.isComposing, bubbles: true, cancelable: true }),
         );
         reply({ ok: !!el });
       } else if (m.__test__ === 'setInput') {

@@ -349,7 +349,7 @@ export class OpencodeV2Client {
 
   async runCommand(
     sessionID: string,
-    body: { command: string; arguments?: string; agent?: string; model?: string; variant?: string },
+    body: { command: string; skill?: string; arguments?: string; agent?: string; model?: string; variant?: string },
   ): Promise<void> {
     if (body.model) {
       const slash = body.model.indexOf('/');
@@ -360,6 +360,16 @@ export class OpencodeV2Client {
       });
     }
     this.translator.resumeAfterStop(sessionID);
+    if (body.skill) {
+      // A skill is not a command in OpenCode 2: it rides on a prompt.
+      await this.host.session.prompt({
+        sessionID,
+        text: body.arguments?.trim() || `Use the ${body.command} skill.`,
+        skills: [{ id: body.skill }],
+        delivery: 'steer',
+      });
+      return;
+    }
     await this.host.session.command({ sessionID, name: body.command, text: body.arguments ?? '' });
   }
 

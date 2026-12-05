@@ -58,6 +58,12 @@ export class OpencodeServerManager {
    * start() must recreate it instead of reusing it.
    */
   private bakedIdentity: string | undefined;
+  /**
+   * The model ids declared in the running engine's config. The engine refuses
+   * a model it was not told about at start (ProviderModelNotFoundError, #14),
+   * so a model downloaded or loaded afterwards needs a respawn first.
+   */
+  private bakedModels: ReadonlySet<string> = new Set();
   private readonly exitListeners = new Set<() => void>();
 
   constructor(
@@ -132,7 +138,7 @@ export class OpencodeServerManager {
     await this.closing;
     const starting = this.starting;
     const bakedIdentity = this.currentIdentity();
-    const configContent = await this.buildConfigContent();
+    const { content: configContent, modelIds } = await this.buildConfigContent();
     const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
     const version = this.engineVersion();
     log(`starting embedded opencode ${version} (cwd=${cwd})`);
@@ -146,6 +152,7 @@ export class OpencodeServerManager {
     this.host = host;
     this.client = new OpencodeV2Client(host, cwd, version);
     this.bakedIdentity = bakedIdentity;
+    this.bakedModels = new Set(modelIds);
     log('embedded opencode ready');
     return { baseUrl: EMBEDDED_URL, client: this.client };
   }
@@ -160,7 +167,7 @@ export class OpencodeServerManager {
   }
 
   /** Build the engine config declaring the LM Studio provider. */
-  private async buildConfigContent(): Promise<string> {
+  private async buildConfigContent(): Promise<{ content: string; modelIds: string[] }> {
     const models: Record<string, Record<string, unknown>> = {};
     const ctx = getConfig().minContextLength; // read fresh so context-size changes apply on restart
     try {
@@ -257,7 +264,12 @@ export class OpencodeServerManager {
       // Native shape, with Code Mode off (see toEngineMcp).
       ...(Object.keys(mcp).length ? { mcp: toEngineMcp(mcp) } : {}),
     };
-    return JSON.stringify(config);
+    return { content: JSON.stringify(config), modelIds: Object.keys(models) };
+  }
+
+  /** Whether the running engine was started knowing this model id (#14). */
+  hasModel(id: string): boolean {
+    return !!this.host && this.bakedModels.has(id);
   }
 
   /**

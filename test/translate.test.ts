@@ -142,7 +142,8 @@ test('non-question forms are not shown as questions', () => {
 
 test('a live compaction renders as the marker + summary pair, then session.compacted', () => {
   const t = new EventTranslator();
-  t.translate({ type: 'session.compaction.started', data: { sessionID: 'ses_c', inputID: 'msg_c1', reason: 'manual' } });
+  const started = t.translate({ type: 'session.compaction.started', data: { sessionID: 'ses_c', inputID: 'msg_c1', reason: 'manual' } });
+  assert.deepEqual(started.map((e) => [e.type, (e.properties as any).done]), [['session.compacting', undefined]], 'the panel can say it is compacting (#17)');
   const out = fx.compaction.flatMap((e) => t.translate({ ...e, data: { ...e.data, sessionID: 'ses_c' } }));
   const parts = out.filter((e) => e.type === 'message.part.updated').map((e) => (e.properties as any).part);
   assert.equal(parts[0].type, 'compaction', 'the marker comes first');
@@ -151,6 +152,7 @@ test('a live compaction renders as the marker + summary pair, then session.compa
   assert.equal(parts[1].messageID, 'msg_c1', 'the summary turn takes the compaction id, as history does');
   assert.match(String(parts[1].text), /Objective/);
   assert.equal(out.at(-1)!.type, 'session.compacted');
+  assert.equal((out.at(-2)!.properties as any).done, true, 'and that it is done');
   const hist = v1History('ses_c', [{ id: 'msg_c1', type: 'compaction', text: 'x', time: { created: 1 } }]);
   assert.deepEqual(hist.map((m) => m.info.id), [parts[0].messageID, 'msg_c1'], 'live and reloaded compactions share ids');
 });

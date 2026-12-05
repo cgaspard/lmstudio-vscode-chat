@@ -152,12 +152,14 @@
           "type": "string",
           "enum": [
             "default",
+            "edits",
             "strict",
             "bypass"
           ],
           "default": "default",
           "enumDescriptions": [
             "Auto: safe actions run on their own; risky ones (files outside the workspace, .env reads) ask first — OpenCode's default posture.",
+            "Ask before edits: like Auto, and every file change asks first, showing its diff.",
             "Manual: every tool call asks for approval first.",
             "Bypass: nothing asks — every tool call is auto-approved, including shell commands and file edits. Use only in workspaces you trust."
           ],

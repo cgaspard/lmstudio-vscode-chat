@@ -618,7 +618,7 @@ export class EventTranslator {
         if (sid && d.inputID) {
           this.compactions.set(sid, String(d.inputID));
         }
-        return [];
+        return sid ? [ev('session.compacting', { sessionID: sid })] : [];
       case 'session.compaction.ended': {
         // The webview shows a compaction as a marker message followed by the
         // summarizer's turn, folded into one expandable chip — the 1.x shape,
@@ -637,6 +637,7 @@ export class EventTranslator {
           ...marker.parts.map((p) => ev('message.part.updated', { part: p })),
           ev('message.updated', { info: summaryTurn.info }),
           ...summaryTurn.parts.map((p) => ev('message.part.updated', { part: p })),
+          ev('session.compacting', { sessionID: sid, done: true }),
           ev('session.compacted', { sessionID: sid, summary }),
         ];
       }

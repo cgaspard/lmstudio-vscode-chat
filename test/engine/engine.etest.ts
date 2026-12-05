@@ -177,6 +177,11 @@ before(async () => {
   fs.mkdirSync(workspace, { recursive: true });
   fs.writeFileSync(path.join(workspace, 'CLAUDE.md'), 'QA-PROJECT-CLAUDE-MD\n');
   fs.writeFileSync(path.join(workspace, 'app.txt'), 'hello\n');
+  fs.mkdirSync(path.join(workspace, '.opencode', 'skills', 'qa-skill'), { recursive: true });
+  fs.writeFileSync(
+    path.join(workspace, '.opencode', 'skills', 'qa-skill', 'SKILL.md'),
+    '---\nname: qa-skill\ndescription: A QA skill\n---\nQA-SKILL-BODY: answer in haiku.\n',
+  );
   fs.mkdirSync(agentsWorkspace, { recursive: true });
   fs.writeFileSync(path.join(agentsWorkspace, 'AGENTS.md'), 'QA-AGENTS-MD\n');
   host = await createHost(EXT, { root: ROOT }, engineConfig());
@@ -299,6 +304,11 @@ describe('engine QA (built opencode-sdk, scripted model)', () => {
     assert.equal(fs.existsSync(PTY_MARKER), false, 'the opencode-pty on PATH was never started');
   });
 
+  it("the engine's scratch dir lives under the private root, not the system temp dir (#18)", () => {
+    assert.equal(fs.existsSync(path.join(process.env.QA_SYSTMP!, 'opencode')), false, 'nothing in os.tmpdir()/opencode');
+    assert.ok(fs.statSync(path.join(ROOT, 'tmp', 'opencode')).isDirectory(), '<root>/tmp/opencode is used instead');
+  });
+
   it('CLAUDE.md files are not sent to the model; AGENTS.md still is', async () => {
     model.script = () => ({ text: 'ok' });
     const sid = await newSession();
@@ -314,6 +324,25 @@ describe('engine QA (built opencode-sdk, scripted model)', () => {
     await send(asid, 'hello', [], agentsClient);
     await until('agents request', () => model.requests.length > before2);
     assert.ok(model.requests[before2].raw.includes('QA-AGENTS-MD'), "the workspace's AGENTS.md is read");
+  });
+
+  it('a workspace skill is listed with its id, and running it from the slash menu sends its body (#13)', async () => {
+    const skills = await client.listSkills();
+    const skill = skills.find((s) => s.name === 'qa-skill') as (typeof skills)[number] & { id?: string };
+    assert.ok(skill, `qa-skill is listed: ${JSON.stringify(skills.map((s) => s.name))}`);
+    assert.ok(skill.id, 'it carries an id to attach');
+    const commands = await client.listCommands();
+    assert.ok(!commands.some((c) => c.name === 'qa-skill'), 'the engine does not list skills as commands');
+
+    model.script = () => ({ text: 'ok' });
+    const sid = await newSession();
+    const before = model.requests.length;
+    await client.runCommand(sid, { command: 'qa-skill', skill: skill.id, arguments: 'about autumn', model: `${PANEL_PROVIDER}/${MODEL}` });
+    await until('idle', () => idles(sid) === 1, 30000);
+    assert.deepEqual(of(sid).filter((e) => e.type === 'session.error'), [], 'no error');
+    const req = model.requests.slice(before)[0];
+    assert.ok(req.raw.includes('QA-SKILL-BODY'), 'the skill body reaches the model');
+    assert.ok(req.raw.includes('about autumn'), 'with the arguments');
   });
 
   it('automations are off: no automation tools or instructions reach the model', async () => {

@@ -27,8 +27,8 @@ describe('permission mode + abort notice', function () {
 
   before(async () => {
     await openPanel();
-    // Own precondition: the permissions section exists with its three modes.
-    await waitFor('#perm-menu-list .model-row', (n) => n === 3);
+    // Own precondition: the permissions section exists with its four modes.
+    await waitFor('#perm-menu-list .model-row', (n) => n === 4);
   });
 
   after(async () => {
@@ -47,9 +47,9 @@ describe('permission mode + abort notice', function () {
   const effectiveMode = () =>
     vscode.workspace.getConfiguration('lmstudioCode').get<string>('permissionMode');
 
-  it('offers the three modes and starts on the default', async () => {
+  it('offers the four modes and starts on the default', async () => {
     const labels = await allText('#perm-menu-list .model-row .model-name');
-    assert.deepStrictEqual(labels, ['Auto', 'Manual', 'Bypass']);
+    assert.deepStrictEqual(labels, ['Auto', 'Ask before edits', 'Manual', 'Bypass']);
     assert.strictEqual(await text('#perm-menu-list .model-row.active .model-name'), 'Auto');
   });
 
@@ -121,6 +121,25 @@ describe('permission mode + abort notice', function () {
     // A stop ends the run with session.idle, and nothing replies to the approval.
     await event('session.idle', { sessionID: 's' });
     await waitFor('.perm-card, .question-card', (n) => n === 0);
+  });
+
+  it('an edit approval shows the diff, with Apply / Reject (#16)', async () => {
+    const event = (type: string, properties: Record<string, unknown>) => post({ type: 'event', event: { type, properties } });
+    await post({ type: 'busy', busy: true });
+    await event('permission.asked', {
+      id: 'perm_zzz_edit',
+      sessionID: 's',
+      permission: 'edit',
+      patterns: ['src/app.ts'],
+      metadata: { filePath: 'src/app.ts', diff: 'Index: src/app.ts\n===\n--- src/app.ts\n+++ src/app.ts\n@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n keep();\n' },
+    });
+    await waitFor('.perm-card .perm-diff', (n) => n === 1);
+    assert.match(String(await text('.perm-card .perm-diff')), /-const a = 1;[\s\S]*\+const a = 2;/);
+    assert.strictEqual(await text('.perm-card .allow-once'), 'Apply');
+    assert.strictEqual(await text('.perm-card .reject'), 'Reject');
+    assert.match(String(await text('.perm-card .perm-detail')), /\+1\s*−1/);
+    await event('session.idle', { sessionID: 's' });
+    await waitFor('.perm-card', (n) => n === 0);
   });
 
   it('a question the model printed as text outlives the end of its turn', async () => {

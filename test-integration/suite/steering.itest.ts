@@ -118,6 +118,16 @@ describe('steering: pending strip', function () {
     );
   });
 
+  it('an Enter that confirms an input-method conversion does not send (#19)', async () => {
+    const before = (await posted('send')).length;
+    await setInput('日本語');
+    assert.ok(await keydown('Enter', { isComposing: true }));
+    await sleep(200);
+    assert.strictEqual((await posted('send')).length, before, 'confirming the conversion sent nothing');
+    assert.strictEqual(String(await attr('#input', 'value') ?? ''), '日本語', 'the text stays in the composer');
+    await setInput('');
+  });
+
   it('shows provider retries instead of a silent stall', async () => {
     // The sends above went to the real host, which (with no server behind
     // this panel) answers with an error and busy:false a moment later; let
