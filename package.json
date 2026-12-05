@@ -251,6 +251,7 @@
     "test": "npm run check-types:test && node esbuild.test.js && node --test \"out-test/**/*.test.js\"",
     "test:watch": "node esbuild.test.js && node --test --watch \"out-test/**/*.test.js\"",
     "compile:integration": "tsc -p tsconfig.integration.json",
+    "test:engine": "node scripts/test-engine.js",
     "test:integration": "npm run compile && npm run compile:integration && node out-integration/test-integration/runTests.js",
     "test:live": "node test-live/run.js",
     "test:e2e": "npm run compile && npm run compile:integration && node out-integration/test-integration/e2e/runE2E.js"
@@ -259,7 +260,7 @@
     "marked": "^12.0.0"
   },
   "devDependencies": {
-    "@opencode/sdk": "2.2.6",
+    "@opencode/sdk": "2.4.5",
     "@types/mocha": "^10.0.10",
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.104.0",

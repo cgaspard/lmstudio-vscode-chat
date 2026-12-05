@@ -14,6 +14,7 @@ import { discoverMcpServers } from '../mcp/discovery';
 import { createHost, type SdkHost } from './embedded';
 import { BUILD_PROMPT, PLAN_PROMPT } from './prompts';
 import { OpencodeV2Client } from './v2client';
+import { ENGINE_CONFIG_DEFAULTS } from './engineConfig';
 
 /** The provider id the panel (and its history, settings and agents) uses for LM Studio. */
 export const LMSTUDIO_PROVIDER_ID = 'lmstudio';
@@ -238,9 +239,8 @@ export class OpencodeServerManager {
         build: { prompt: BUILD_PROMPT },
         plan: { prompt: PLAN_PROMPT },
       },
-      // OpenCode 2 ships its todo tool behind a flag; the panel's live todo
-      // list renders from it.
-      experimental: { todo: true },
+      // Static defaults (todo tool on, automations off): see engineConfig.ts.
+      ...ENGINE_CONFIG_DEFAULTS,
       provider: {
         [providerID]: {
           npm: '@ai-sdk/openai-compatible',

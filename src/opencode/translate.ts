@@ -26,6 +26,43 @@ export interface InboxItem {
   files: number;
 }
 
+// ---- Background work ----------------------------------------------------------
+// Since OpenCode 2.3, subagents (and shell commands that outlive their timeout)
+// run as background jobs. The parent's run ends as soon as the job starts. When
+// the job finishes, the engine queues a `<background-result>` message for the
+// parent and starts a new run that reads it. For the panel, the turn lasts
+// until that work is done: the session counts as idle only once its run has
+// ended and none of its jobs are still running.
+
+/** A background job of a session, as `experimental.job.updated` reports it. */
+export interface BackgroundJob {
+  id: string;
+  sessionID: string;
+  kind: string;
+  status: string;
+  title: string;
+  childSessionID?: string;
+}
+
+const JOB_DONE = new Set(['completed', 'error', 'cancelled']);
+
+/** The report inside a `<background-result …>` wrapper (the text itself when unwrapped). */
+export function backgroundResultText(text: string): string {
+  const m = /^<background-result\b[^>]*>\n?([\s\S]*?)\n?<\/background-result>$/.exec(text.trim());
+  return m ? m[1] : text;
+}
+
+/** How a finished subagent's row reads: its report, or why there is none. */
+function subagentOutcome(state: string, report: string | undefined): Record<string, unknown> {
+  if (state === 'completed') {
+    return { status: 'completed', output: report ?? '' };
+  }
+  return { status: 'error', error: state === 'cancelled' ? 'Stopped' : report || 'The subagent failed' };
+}
+
+/** What a subagent's row shows while its job runs. */
+const SUBAGENT_RUNNING = 'Working in the background…';
+
 // ---- Tool names and inputs ---------------------------------------------------
 
 /**
@@ -259,6 +296,22 @@ export class EventTranslator {
   private readonly tools = new Map<string, ToolState>();
   private readonly inbox = new Map<string, InboxItem & { raw: any }>();
   private readonly forms = new Map<string, any>();
+  /** Sessions with a run in progress. */
+  private readonly running = new Set<string>();
+  /** Background jobs still running, by job id. */
+  private readonly jobs = new Map<string, BackgroundJob>();
+  /** Sessions whose run ended while their jobs still ran: their idle is held back. */
+  private readonly waiting = new Set<string>();
+  /** Queued `<background-result>` messages (inbox id -> session) not yet read by the model. */
+  private readonly wakes = new Map<string, string>();
+  /** Subagent rows waiting on their job, by child session id. */
+  private readonly subagentRows = new Map<string, { sid: string | undefined; callID: string; t: ToolState }>();
+  /** Reports that finished subagents sent their parent, by child session id. */
+  private readonly reports = new Map<string, { text: string; state: string }>();
+  /** Sessions the user stopped: until when, and whether their turn has ended since. */
+  private readonly stops = new Map<string, { until: number; settled: boolean; resumed: boolean }>();
+  /** Runs that started while a Stop was settling: the client interrupts them, the panel never sees them. */
+  private readonly suppressed = new Set<string>();
 
   /** The v2 form behind a question id (the reply needs its field keys). */
   formFor(id: string): any {
@@ -270,6 +323,127 @@ export class EventTranslator {
     return [...this.inbox.values()]
       .filter((i) => i.sessionID === sessionID)
       .map(({ raw: _raw, ...item }) => item);
+  }
+
+  /** A session's background jobs that are still running. */
+  backgroundJobs(sessionID: string): BackgroundJob[] {
+    return [...this.jobs.values()].filter((j) => j.sessionID === sessionID);
+  }
+
+  /**
+   * The user pressed Stop. For `ms`, a `<background-result>` that a cancelled
+   * job queues is withdrawn by the client (see `isStopping`), and a run that
+   * starts anyway is interrupted without the panel seeing it. Whichever way the
+   * turn ends, the panel hears one "Stopped" chip and one idle.
+   */
+  beginStop(sessionID: string, ms: number): void {
+    this.stops.set(sessionID, { until: Date.now() + ms, settled: false, resumed: false });
+  }
+
+  isStopping(sessionID: string | undefined): boolean {
+    const s = sessionID ? this.stops.get(sessionID) : undefined;
+    if (s && s.until < Date.now()) {
+      this.stops.delete(sessionID!);
+      return false;
+    }
+    return !!s;
+  }
+
+  /**
+   * The user sent something after Stop: their run is theirs to watch. Reports
+   * from the cancelled jobs are still withdrawn until the window closes.
+   */
+  resumeAfterStop(sessionID: string): void {
+    const s = this.stops.get(sessionID);
+    if (s) {
+      s.resumed = true;
+    }
+  }
+
+  /** Whether a run starting now on the session is one Stop has to swallow. */
+  suppressesRuns(sessionID: string | undefined): boolean {
+    return this.isStopping(sessionID) && !this.stops.get(sessionID!)!.resumed;
+  }
+
+  /**
+   * After Stop: a session with no run of its own left to interrupt (only
+   * background work the client just cancelled, or a report's run it is
+   * interrupting) ends its turn here. A run the user was watching ends
+   * through its own `execution.interrupted`.
+   */
+  settleStop(sessionID: string): OpencodeEvent[] {
+    const quiet = this.suppressed.has(sessionID);
+    if (this.running.has(sessionID) && !quiet) {
+      return [];
+    }
+    if (!this.waiting.has(sessionID) && !quiet) {
+      return [];
+    }
+    return this.settle(sessionID);
+  }
+
+  private ev(type: string, properties: Record<string, unknown>): OpencodeEvent {
+    return { type, properties };
+  }
+
+  /** End a stopped turn: the "Stopped" chip and idle, once per Stop. */
+  private settle(sid: string): OpencodeEvent[] {
+    const s = this.stops.get(sid);
+    if (s?.settled) {
+      return [];
+    }
+    if (s) {
+      s.settled = true;
+    }
+    this.waiting.delete(sid);
+    return [this.ev('session.error', { sessionID: sid, error: ABORTED }), this.ev('session.idle', { sessionID: sid })];
+  }
+
+  /**
+   * A run ended. With jobs still running the turn goes on in the background:
+   * the panel hears `session.background` now and `session.idle` once the work
+   * is done (see `maybeIdle`).
+   */
+  private endRun(sid: string | undefined, outcome: 'succeeded' | 'interrupted' | 'failed', error?: OpencodeEvent): OpencodeEvent[] {
+    this.endTurn(sid);
+    if (!sid) {
+      return [...(error ? [error] : []), this.ev('session.idle', { sessionID: sid })];
+    }
+    this.running.delete(sid);
+    if (this.suppressed.delete(sid)) {
+      return this.settle(sid);
+    }
+    if (this.suppressesRuns(sid)) {
+      return [...(error ? [error] : []), ...this.settle(sid)];
+    }
+    const before = outcome === 'interrupted' ? [this.ev('session.error', { sessionID: sid, error: ABORTED })] : error ? [error] : [];
+    const jobs = this.backgroundJobs(sid);
+    if (jobs.length) {
+      this.waiting.add(sid);
+      return [...before, this.ev('session.background', { sessionID: sid, jobs })];
+    }
+    this.waiting.delete(sid);
+    return [...before, this.ev('session.idle', { sessionID: sid })];
+  }
+
+  /** A held-back idle, once the session has no run, job or unread report left. */
+  private maybeIdle(sid: string): OpencodeEvent[] {
+    if (!this.waiting.has(sid) || this.running.has(sid)) {
+      return [];
+    }
+    if (this.suppressesRuns(sid)) {
+      // Stop cancelled the work: end the turn as stopped, once.
+      return this.backgroundJobs(sid).length ? [] : this.settle(sid);
+    }
+    const jobs = this.backgroundJobs(sid);
+    if (jobs.length) {
+      return [this.ev('session.background', { sessionID: sid, jobs })];
+    }
+    if ([...this.wakes.values()].includes(sid)) {
+      return []; // the report's run is about to start
+    }
+    this.waiting.delete(sid);
+    return [this.ev('session.idle', { sessionID: sid })];
   }
 
   translate(e: V2Event): OpencodeEvent[] {
@@ -358,6 +532,17 @@ export class EventTranslator {
         const t = this.tool(d.id, mid);
         t.metadata = { ...(t.metadata ?? {}), ...(v1ToolMetadata(d.metadata) ?? {}) };
         this.tools.delete(d.id);
+        // A subagent call returns as soon as its job starts. Its row stays
+        // running until the job ends and then shows the subagent's report.
+        const child = t.name === 'subagent' && d.metadata?.status === 'running' ? String(d.metadata.sessionID ?? '') : '';
+        if (child) {
+          if (this.jobs.has(child) || !this.reports.has(child)) {
+            this.subagentRows.set(child, { sid, callID: d.id, t });
+            return [this.toolPart(sid, d.id, t, { status: 'running', output: SUBAGENT_RUNNING })];
+          }
+          const r = this.reports.get(child)!;
+          return [this.toolPart(sid, d.id, t, { ...subagentOutcome(r.state, r.text), time: { start: 0, end: Date.now() } })];
+        }
         return [this.toolPart(sid, d.id, t, { status: 'completed', output: contentText(d.content), time: { start: 0, end: Date.now() } })];
       }
       case 'session.tool.failed': {
@@ -367,17 +552,64 @@ export class EventTranslator {
       }
 
       // -- end of a run --------------------------------------------------------
+      case 'session.execution.started':
+        if (!sid) {
+          return [];
+        }
+        this.running.add(sid);
+        if (this.suppressesRuns(sid)) {
+          // The client interrupts it at once; the panel stays stopped.
+          this.suppressed.add(sid);
+          return [];
+        }
+        this.waiting.delete(sid);
+        // A run the user did not start (a background report waking the
+        // session) has to turn the panel busy itself.
+        return [ev('session.busy', { sessionID: sid })];
       case 'session.execution.succeeded':
-        this.endTurn(sid);
-        return [ev('session.idle', { sessionID: sid })];
+        return this.endRun(sid, 'succeeded');
       case 'session.execution.interrupted':
-        this.endTurn(sid);
         // 1.x reported a stop as MessageAbortedError, which the webview renders
         // as one muted "Stopped" chip rather than an error bubble.
-        return [ev('session.error', { sessionID: sid, error: ABORTED }), ev('session.idle', { sessionID: sid })];
+        return this.endRun(sid, 'interrupted');
       case 'session.execution.failed':
-        this.endTurn(sid);
-        return [ev('session.error', { sessionID: sid, error: v1Error(d.error) }), ev('session.idle', { sessionID: sid })];
+        return this.endRun(sid, 'failed', ev('session.error', { sessionID: sid, error: v1Error(d.error) }));
+
+      // -- background jobs -------------------------------------------------------
+      case 'experimental.job.updated': {
+        const info = d.info ?? {};
+        const id = String(info.id ?? '');
+        const owner = info.sessionID ? String(info.sessionID) : undefined;
+        if (!id || !owner) {
+          return [];
+        }
+        const child = info.childSessionID ? String(info.childSessionID) : undefined;
+        const out: OpencodeEvent[] = [];
+        if (!JOB_DONE.has(String(info.status))) {
+          this.jobs.set(id, {
+            id,
+            sessionID: owner,
+            kind: String(info.kind ?? 'job'),
+            status: String(info.status),
+            title: String(info.title ?? info.description ?? ''),
+            ...(child ? { childSessionID: child } : {}),
+          });
+        } else {
+          this.jobs.delete(id);
+          const row = child ? this.subagentRows.get(child) : undefined;
+          if (child && row) {
+            this.subagentRows.delete(child);
+            const report = this.reports.get(child);
+            out.push(
+              this.toolPart(row.sid, row.callID, row.t, {
+                ...subagentOutcome(String(info.status), report?.text),
+                time: { start: 0, end: Date.now() },
+              }),
+            );
+          }
+        }
+        return [...out, ...this.maybeIdle(owner)];
+      }
       case 'session.retry.scheduled':
         return [ev('session.retry', { sessionID: sid, attempt: d.attempt, at: d.at, message: errorMessage(d.error) })];
 
@@ -436,6 +668,18 @@ export class EventTranslator {
       // -- steering inbox ------------------------------------------------------
       case 'session.inbox.enqueued': {
         const item = d.item ?? {};
+        if (item.type === 'synthetic' && sid && /^\s*<background-result\b/.test(String(item.payload?.text ?? ''))) {
+          // A finished job's report: the run that reads it starts right away.
+          this.wakes.set(d.inboxID, sid);
+          const childID = item.payload?.metadata?.childID;
+          if (childID) {
+            this.reports.set(String(childID), {
+              text: backgroundResultText(String(item.payload.text)),
+              state: String(item.payload.metadata.state ?? 'completed'),
+            });
+          }
+          return [];
+        }
         if (item.type !== 'user') {
           return []; // compaction/synthetic/move items have their own surfaces
         }
@@ -458,10 +702,21 @@ export class EventTranslator {
         }
         return [ev('inbox.changed', { sessionID: sid, inboxID: d.inboxID, delivery: d.delivery })];
       }
-      case 'session.inbox.cancelled':
+      case 'session.inbox.cancelled': {
+        const woke = this.wakes.get(d.inboxID);
+        if (woke) {
+          // A report withdrawn (by Stop): no run will read it.
+          this.wakes.delete(d.inboxID);
+          return this.maybeIdle(woke);
+        }
         this.inbox.delete(d.inboxID);
         return [ev('inbox.cancelled', { sessionID: sid, inboxID: d.inboxID })];
+      }
       case 'session.inbox.delivered': {
+        if (this.wakes.delete(d.inboxID)) {
+          this.endTurn(sid); // the report's run renders as a turn of its own
+          return [];
+        }
         const entry = this.inbox.get(d.inboxID);
         this.inbox.delete(d.inboxID);
         this.endTurn(sid); // steps after a steered message render below it
@@ -582,10 +837,21 @@ export function v1History(sessionID: string, rows: any[]): MessageWithParts[] {
   // A turn's steps (one v2 assistant message each) fold into one 1.x message,
   // matching the live grouping in EventTranslator; anything else ends the turn.
   let turn: MessageWithParts | undefined;
+  // Background subagents report back in later synthetic messages; their rows
+  // show that report, as they did live.
+  const reports = new Map<string, { text: string; state: string }>();
+  for (const m of sorted) {
+    if (m?.type === 'synthetic' && m.metadata?.childID) {
+      reports.set(String(m.metadata.childID), {
+        text: backgroundResultText(String(m.text ?? '')),
+        state: String(m.metadata.state ?? 'completed'),
+      });
+    }
+  }
   for (const m of sorted) {
     const created = Number(m?.time?.created ?? 0);
     if (m?.type === 'assistant') {
-      const step = assistantMessage(sessionID, m);
+      const step = assistantMessage(sessionID, m, reports);
       if (!turn) {
         turn = step;
         out.push(turn);
@@ -616,7 +882,7 @@ export function v1History(sessionID: string, rows: any[]): MessageWithParts[] {
   return out;
 }
 
-function assistantMessage(sessionID: string, m: any): MessageWithParts {
+function assistantMessage(sessionID: string, m: any, reports: Map<string, { text: string; state: string }> = new Map()): MessageWithParts {
   const mid = String(m.id);
   const parts: Part[] = [{ id: stepStartId(mid), sessionID, messageID: mid, type: 'step-start' }];
   let text = 0;
@@ -629,6 +895,12 @@ function assistantMessage(sessionID: string, m: any): MessageWithParts {
     } else if (c?.type === 'tool') {
       const st = c.state ?? {};
       const status = st.status === 'completed' ? 'completed' : st.status === 'error' || st.status === 'failed' ? 'error' : 'running';
+      const child = c.name === 'subagent' && st.metadata?.status === 'running' ? String(st.metadata.sessionID ?? '') : '';
+      // A background subagent's report, or (no report: still running, or lost
+      // with an engine restart) the plain "working in the background" note.
+      const background = child
+        ? (reports.has(child) ? subagentOutcome(reports.get(child)!.state, reports.get(child)!.text) : { status: 'completed', output: SUBAGENT_RUNNING })
+        : undefined;
       parts.push({
         id: toolPartId(mid, String(c.id)),
         sessionID,
@@ -643,6 +915,7 @@ function assistantMessage(sessionID: string, m: any): MessageWithParts {
           error: status === 'error' ? errorMessage(st.error) : undefined,
           metadata: v1ToolMetadata(st.metadata),
           time: { start: Number(c.time?.created ?? 0), end: Number(c.time?.completed ?? 0) || undefined },
+          ...(background ?? {}),
         },
       });
     }

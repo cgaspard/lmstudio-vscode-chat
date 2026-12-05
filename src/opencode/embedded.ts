@@ -101,7 +101,8 @@ function rootsFor(paths: EmbeddedPaths): Record<string, string> {
  *  - the database and every global path live under `paths.root`.
  * What the panel deliberately shares, as it always has: the workspace's own
  * `.opencode/` (agents, commands, skills) via `config.project`, and Claude
- * Code's `.claude/` skills (global and project) via `config.claude`.
+ * Code's `.claude/` skills (global and project) via `config.claude`. Not
+ * shared: CLAUDE.md instruction files (`instructions.claude`).
  */
 export async function createHost(
   extensionPath: string,
@@ -131,5 +132,12 @@ export async function createHost(
       project: true,
       claude: true,
     },
+    // Instruction files: the workspace's AGENTS.md only. Since 2.3.1 OpenCode
+    // also reads CLAUDE.md wherever there is no AGENTS.md, and falls back to
+    // ~/.claude/CLAUDE.md: notes written for Claude Code, often long, that
+    // would land in every local model's context. 2.2 did not read them. This
+    // is separate from `config.claude` above, which shares Claude Code's
+    // skills.
+    instructions: { claude: false },
   });
 }

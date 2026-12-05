@@ -103,6 +103,32 @@ const patches = {
       return { contents: out, loader: 'js' };
     });
 
+    // The process daemon (2.3+): on Node, @opencode/core marks the `opencode-pty`
+    // daemon as available and runs every local shell command through it,
+    // finding the binary through OPENCODE_PTY_BIN or PATH. This extension does
+    // not ship that binary. When it is missing, each command logs a warning and
+    // falls back to a plain spawn. A different OpenCode install's
+    // `opencode-pty` found on PATH could speak another protocol version and
+    // fail the command outright. OPENCODE_PTY_BIN is process-wide, so in a
+    // shared extension host every sibling extension would compete for it.
+    // The daemon is also built to outlive its host. Report it unavailable,
+    // as upstream does on runtimes without it: shell commands then always use
+    // the in-process spawner, as they did through 2.2.
+    build.onLoad({ filter: /@opencode[\\/]core[\\/]dist[\\/]persistent-pty[\\/]binary\.node\.js$/ }, async (args) => {
+      const src = await fs.promises.readFile(args.path, 'utf8');
+      const flag = 'var available = true;';
+      if (!src.includes(flag) || !src.includes('async function resolveBinary')) {
+        throw new Error('@opencode/core persistent-pty/binary.node.js changed upstream; update the process-daemon patch');
+      }
+      const out = src
+        .replace(flag, 'var available = false;')
+        .replace(
+          /async function resolveBinary\(\)\s*\{[^}]*\}/,
+          'async function resolveBinary() {\n  throw new Error("the OpenCode process daemon is not bundled with this extension");\n}',
+        );
+      return { contents: out, loader: 'js' };
+    });
+
     // Chat history from 1.x: @opencode/core resolves `#v1-migration` to a no-op
     // on Node (the real migrator is published for Bun only) and the no-op
     // reports "completed". Sessions 1.x had not already mirrored into the v2

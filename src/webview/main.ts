@@ -3232,6 +3232,17 @@ function setWorkingLabel(label: string): void {
     renderActivity();
   }
 }
+/** "Waiting for subagent “review”…", or a count when several jobs run. */
+function backgroundLabel(jobs: Array<{ kind?: string; title?: string }>): string {
+  const noun = (kind: string | undefined) => (kind === 'subagent' ? 'subagent' : kind === 'shell' ? 'command' : 'background task');
+  if (jobs.length === 1) {
+    const j = jobs[0];
+    return `Waiting for ${noun(j.kind)}${j.title ? ` “${j.title}”` : ''}…`;
+  }
+  const kinds = new Set(jobs.map((j) => noun(j.kind)));
+  return `Waiting for ${jobs.length} ${kinds.size === 1 ? `${[...kinds][0]}s` : 'background tasks'}…`;
+}
+
 function hideWorking(): void {
   workingActive = false;
   if (workingTimer) {
@@ -3695,6 +3706,21 @@ function handleEvent(event: OpencodeEvent): void {
     case 'question.rejected':
       resolveQuestion(p.requestID ?? p.id);
       break;
+    case 'session.busy':
+      // A run the user did not send: a background subagent reporting back.
+      if (!state.busy) {
+        setBusy(true);
+      } else {
+        showWorking('Working…');
+      }
+      break;
+    case 'session.background': {
+      // The run ended but its background work goes on; the turn stays open
+      // (Stop cancels it) until the engine reads the results.
+      const jobs: Array<{ kind?: string; title?: string }> = Array.isArray(p.jobs) ? p.jobs : [];
+      showWorking(backgroundLabel(jobs));
+      break;
+    }
     case 'session.idle':
       // Capture the generation rate before setBusy(false) clears the counters.
       collapseReasoning();

@@ -26,6 +26,13 @@ const SYSTEM_ENTRY = 'lmstudio-vscode-chat.system'; // keys: ^[a-z0-9][a-z0-9._-
 /** Longest we wait for a compaction to finish before handing control back. */
 const COMPACT_TIMEOUT_MS = 900000;
 
+/**
+ * After Stop, how long a cancelled background job's report is withdrawn before
+ * it can wake the session. Cancellation reports land within milliseconds; this
+ * only has to outlast them.
+ */
+const STOP_WINDOW_MS = 5000;
+
 /** Ceiling for one SDK call, as the 1.x HTTP client had per request. */
 const REQ_TIMEOUT_MS = 30000;
 
@@ -69,6 +76,8 @@ export class OpencodeV2Client {
   private readonly translator = new EventTranslator();
   private readonly listeners = new Set<Listener>();
   private upstream: AbortController | undefined;
+  /** Background jobs Stop cancelled: their reports are withdrawn, not read. */
+  private readonly cancelledJobs = new Set<string>();
   /** Last model/agent/system pushed to each session, to skip redundant switches. */
   private readonly sessionState = new Map<string, { model?: string; agent?: string; system?: string }>();
 
@@ -323,6 +332,7 @@ export class OpencodeV2Client {
    * injects at the agent's next step, `queue` waits for the current run to end.
    */
   async promptAsync(sessionID: string, body: PromptBody & { delivery?: Delivery }): Promise<void> {
+    this.translator.resumeAfterStop(sessionID);
     await this.applySessionState(sessionID, body);
     const text = body.parts
       .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
@@ -349,6 +359,7 @@ export class OpencodeV2Client {
         variant: body.variant,
       });
     }
+    this.translator.resumeAfterStop(sessionID);
     await this.host.session.command({ sessionID, name: body.command, text: body.arguments ?? '' });
   }
 
@@ -388,9 +399,56 @@ export class OpencodeV2Client {
     this.sessionState.set(sessionID, st);
   }
 
-  /** Stop the running turn. */
+  /**
+   * Stop the turn, including its background work. Interrupting the session
+   * stops only its own run: its background jobs (subagents, shell commands past
+   * their timeout) keep going, and each one wakes the session again when it
+   * finishes, even when cancelled. So the jobs are cancelled first, and for a
+   * short window their reports are withdrawn before a run can read them (see
+   * `onUpstream`).
+   */
   async abort(sessionID: string): Promise<void> {
+    this.translator.beginStop(sessionID, STOP_WINDOW_MS);
+    const jobs: Array<{ id: string }> = await this.host.experimental.job
+      .list({ sessionID, status: 'running', descendants: true })
+      .catch((err: unknown) => {
+        logError('could not list background jobs', err);
+        return [];
+      });
+    jobs.forEach((j) => this.cancelledJobs.add(j.id));
+    await Promise.all(
+      jobs.map((j) => this.host.experimental.job.cancel({ id: j.id }).catch((err: unknown) => logError(`could not cancel job ${j.id}`, err))),
+    );
     await this.host.session.interrupt({ sessionID });
+    for (const out of this.translator.settleStop(sessionID)) {
+      this.emit(out);
+    }
+  }
+
+  /** The session's background jobs still running (subagents, long shell commands). */
+  backgroundJobs(sessionID: string) {
+    return this.translator.backgroundJobs(sessionID);
+  }
+
+  /**
+   * Side effects of an upstream event, before it is translated: while a Stop is
+   * settling, a cancelled job's report is withdrawn, and a run it started
+   * anyway is interrupted.
+   */
+  private onUpstream(e: any): void {
+    const sid: string | undefined = e?.data?.sessionID;
+    if (!sid || !this.translator.isStopping(sid)) {
+      return;
+    }
+    const meta = e.data?.item?.payload?.metadata;
+    const fromStop = this.cancelledJobs.has(String(meta?.childID ?? meta?.jobID ?? '')) || meta?.state === 'cancelled';
+    if (e.type === 'session.inbox.enqueued' && e.data?.item?.type === 'synthetic' && fromStop) {
+      this.host.session.inbox
+        .cancel({ sessionID: sid, inboxID: e.data.inboxID })
+        .catch((err: unknown) => logError('could not withdraw a background report after Stop', err));
+    } else if (e.type === 'session.execution.started' && this.translator.suppressesRuns(sid)) {
+      this.host.session.interrupt({ sessionID: sid }).catch((err: unknown) => logError('could not stop a background wake', err));
+    }
   }
 
   /**
@@ -483,6 +541,7 @@ export class OpencodeV2Client {
           if (CATALOG_EVENTS.includes(e?.type)) {
             this.catalogLoaded.add(e.type);
           }
+          this.onUpstream(e);
           for (const out of this.translator.translate(e)) {
             this.emit(out);
           }

@@ -2,6 +2,7 @@ node_modules/
 dist/
 out/
 out-test/
+out-engine/
 *.vsix
 .DS_Store
 # Bundled OpenCode binary is fetched at package time, never committed.

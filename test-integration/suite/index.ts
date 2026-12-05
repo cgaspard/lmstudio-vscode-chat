@@ -47,6 +47,7 @@ export async function run(): Promise<void> {
       },
     },
     ...(process.env.ITEST_GREP ? { grep: process.env.ITEST_GREP } : {}),
+    ...(process.env.ITEST_INVERT ? { invert: true } : {}),
   });
   const testsRoot = __dirname;
   // Sorted, because the suite order is load-bearing: the zz-*/zzz-* prefixes

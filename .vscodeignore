@@ -5,6 +5,7 @@
 node_modules/**
 out/**
 out-test/**
+out-engine/**
 src/**
 test/**
 **/*.ts
