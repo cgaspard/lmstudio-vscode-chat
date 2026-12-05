@@ -63,6 +63,11 @@ jobs:
             exit 1
           fi
 
+      # Every issue a fixed: item cites as (#N) must have a test that names it
+      # (AGENTS.md, "Every issue gets fixed, with a regression test").
+      - name: Verify every fixed issue has a regression test
+        run: node scripts/check-regressions.js "${{ steps.ver.outputs.version }}"
+
       - name: Render release body from YAML
         run: |
           node scripts/render-release-notes.js "${{ steps.ver.outputs.version }}" > release-body.md

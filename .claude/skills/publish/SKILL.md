@@ -74,9 +74,16 @@ bundled `dist/*` is freshly built from the committed source.
 ### 4. Build + test
 ```bash
 npm run check-types && npm run compile && npm test
+node scripts/build-opencode-sdk.js && npm run test:engine
+node scripts/check-regressions.js <version>
 ```
-(The release workflow runs check-types + compile; tests are local-only but run
-them anyway — they cover the reliability logic.)
+(CI runs check-types, the unit tests and the engine QA suite on every push. The
+release workflow runs check-types, compile and the regression check.)
+
+`check-regressions.js` fails when a `fixed:` item cites an issue `(#N)` that
+no test names. Don't work around it: write the regression test (see AGENTS.md,
+"Every issue gets fixed, with a regression test"). For a fixed item with no
+issue number it only warns. Check that a test covers it anyway.
 
 ### 5. Commit
 Stage everything (`.gitignore` already excludes `dist/`, `out-test/`, `*.vsix`)
