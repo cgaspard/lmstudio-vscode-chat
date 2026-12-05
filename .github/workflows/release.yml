@@ -180,3 +180,23 @@ jobs:
             PRE="--pre-release"
           fi
           npx vsce publish $PRE --packagePath "lmstudio-code-${{ matrix.target }}-${VER}.vsix"
+
+      # Open VSX (VSCodium, Cursor, Gitpod and others install from there, #15).
+      # The same .vsix as the Marketplace. Skipped, not failed, until an
+      # OVSX_PAT secret exists (an open-vsx.org access token whose account owns
+      # the publisher namespace).
+      - name: Publish ${{ matrix.target }} to Open VSX (${{ needs.prepare.outputs.channel }})
+        if: ${{ needs.prepare.outputs.channel != 'none' }}
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "::notice::OVSX_PAT secret is not set; skipping Open VSX."
+            exit 0
+          fi
+          VER="${{ needs.prepare.outputs.version }}"
+          PRE=""
+          if [ "${{ needs.prepare.outputs.channel }}" = "prerelease" ]; then
+            PRE="--pre-release"
+          fi
+          npx --yes ovsx publish $PRE --packagePath "lmstudio-code-${{ matrix.target }}-${VER}.vsix" -p "$OVSX_PAT"

@@ -28,6 +28,10 @@ jobs:
       # package (matches what Release produces). linux-x64 keeps CI fast.
       - run: node scripts/build-opencode-sdk.js linux-x64
       - run: npx vsce package --target linux-x64 --out lmstudio-code-dev.vsix
+      # Drive the bundled engine end to end against a scripted model: background
+      # subagents, Stop, the shell without the pty daemon, CLAUDE.md, skills,
+      # images. Catches an SDK bump the patches no longer fit.
+      - run: npm run test:engine
       - name: Verify the dev VSIX bundled the engine
         run: |
           VSIX=lmstudio-code-dev.vsix
