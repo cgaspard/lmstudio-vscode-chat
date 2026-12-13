@@ -45,6 +45,38 @@ export interface LoadedWindow {
   maxContextLength?: number;
 }
 
+/** Token usage fields the meter and the stat line read; see protocol.ts TokenUsage. */
+export interface UsageLike {
+  input?: number;
+  output?: number;
+  reasoning?: number;
+  cache?: { read?: number; write?: number };
+}
+
+/**
+ * The prompt a request really sent. The engine's `input` leaves out the cached
+ * part of the prompt, so on a server that reuses its prompt cache (Strata and
+ * other llama.cpp-based servers) `input` alone is only the few tokens that were
+ * new, and the meter read "1K" for a 40K conversation (#20).
+ */
+export function promptTokens(t: UsageLike | undefined): number {
+  if (!t) {
+    return 0;
+  }
+  return (t.input || 0) + (t.cache?.read || 0) + (t.cache?.write || 0);
+}
+
+/**
+ * How much of the window the conversation fills after a step: its prompt plus
+ * what the model wrote, the same sum the engine compacts against.
+ */
+export function contextTokensUsed(t: UsageLike | undefined): number {
+  if (!t) {
+    return 0;
+  }
+  return promptTokens(t) + (t.output || 0) + (t.reasoning || 0);
+}
+
 /** 1024-base token formatting: 32768 -> "32K", 131072 -> "128K", 1.5M -> "1.5M". */
 export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) {

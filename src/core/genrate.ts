@@ -19,7 +19,7 @@
  * message as { input, output, reasoning, cache }. We prefer those exact numbers
  * and fall back to a chars/4 estimate mid-stream, before the totals land.
  */
-import { formatTokens } from './context';
+import { formatTokens, promptTokens, type UsageLike } from './context';
 
 /**
  * Longest gap between two deltas still counted as generation time. Local models
@@ -42,6 +42,14 @@ export interface TurnRate {
   reasoningChars: number;
   /** Exact counts from the assistant message, when they've arrived. */
   tokens?: { input?: number; output?: number; reasoning?: number; total?: number };
+  /**
+   * Usage of each finished step of the turn, by step id. An agentic turn is
+   * many steps (one model request each), and the turn-level message only ever
+   * carries the latest step's usage (#20).
+   */
+  steps?: Record<string, UsageLike>;
+  /** The step reported last, whose prompt is the turn's current prompt size. */
+  lastStep?: string;
   /** Which agent ran the turn, from AssistantMessage.agent. */
   agent?: string;
   /** Timestamp of the previous delta, for gap math. */
@@ -100,19 +108,55 @@ export function recordDelta(
   return rate;
 }
 
-/** Attach exact usage from the assistant message once it arrives. */
+/**
+ * Attach exact usage from the assistant message once it arrives. Once steps
+ * have reported their own usage (recordStepTokens), they win: the message
+ * carries only the latest step's numbers.
+ */
 export function recordTokens(
   rate: TurnRate,
-  tokens: { input?: number; output?: number; reasoning?: number; total?: number } | undefined,
+  tokens: (UsageLike & { total?: number }) | undefined,
 ): TurnRate {
+  if (rate.steps && Object.keys(rate.steps).length) {
+    return rate;
+  }
   // Guard against a zeroed/absent usage block overwriting a good estimate.
   if (tokens && ((tokens.output ?? 0) > 0 || (tokens.reasoning ?? 0) > 0)) {
+    const input = promptTokens(tokens);
     rate.tokens = {
-      input: tokens.input,
+      input: input || tokens.input,
       output: tokens.output,
       reasoning: tokens.reasoning,
-      total: tokens.total,
+      // A total that left out the cached share would undercount; let
+      // summarize() add the parts instead.
+      total: input > (tokens.input ?? 0) ? undefined : tokens.total,
     };
+  }
+  return rate;
+}
+
+/**
+ * Record one finished step's usage. The turn's output is the sum over its
+ * steps; its prompt size is the latest step's prompt, cached part included.
+ * Reading only the turn message's usage counted just the last step's output
+ * against the whole turn's generation time, so a turn with a few tool calls
+ * showed "1 tok/s" on a model doing 70 (#20).
+ */
+export function recordStepTokens(rate: TurnRate, stepId: string, tokens: UsageLike | undefined): TurnRate {
+  if (!tokens) {
+    return rate;
+  }
+  rate.steps ??= {};
+  rate.steps[stepId] = tokens;
+  rate.lastStep = stepId;
+  let output = 0;
+  let reasoning = 0;
+  for (const t of Object.values(rate.steps)) {
+    output += t.output ?? 0;
+    reasoning += t.reasoning ?? 0;
+  }
+  if (output > 0 || reasoning > 0) {
+    rate.tokens = { input: promptTokens(tokens), output, reasoning };
   }
   return rate;
 }

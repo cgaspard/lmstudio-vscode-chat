@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   clampContext,
   computeWindow,
+  contextTokensUsed,
   decideContextLoad,
   formatTokens,
   opencodeContextLimit,
@@ -143,4 +144,13 @@ test('decideContextLoad loads an unloaded model regardless of a prior refusal', 
   const d = decideContextLoad({ loaded: false, maxContext: 262144 }, 262144, prior);
   assert.equal(d.action, 'load');
   assert.equal(d.reason, 'not-loaded');
+});
+
+test('context fill counts the cached part of the prompt (#20)', () => {
+  // Strata / llama.cpp-style servers report most of the prompt as cached; the
+  // engine's `input` is only the new part. The meter read "1K / 128K".
+  assert.equal(contextTokensUsed({ input: 900, output: 120, reasoning: 30, cache: { read: 39_000, write: 50 } }), 40_100);
+  // LM Studio reports no cache: unchanged.
+  assert.equal(contextTokensUsed({ input: 12_000, output: 400, reasoning: 0 }), 12_400);
+  assert.equal(contextTokensUsed(undefined), 0);
 });

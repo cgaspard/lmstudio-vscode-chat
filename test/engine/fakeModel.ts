@@ -23,6 +23,12 @@ export class FakeModel {
   port = 0;
   readonly requests: ChatRequest[] = [];
   script: (req: ChatRequest) => Reply = () => ({ text: 'ok' });
+  /**
+   * Reported prompt tokens. Fixed by default; 'measured' reports ~1 token per 4
+   * characters of the request, like a real server, so the engine's context
+   * accounting (and compaction) sees the prompt grow and shrink.
+   */
+  usage: 'fixed' | 'measured' = 'fixed';
 
   get url(): string {
     return `http://127.0.0.1:${this.port}/v1`;
@@ -71,11 +77,12 @@ export class FakeModel {
       if (!(request.tools.length === 0 && /title/i.test(sys))) {
         this.requests.push(request);
       }
-      setTimeout(() => this.stream(res, reply), reply.delayMs ?? 0);
+      const promptTokens = this.usage === 'measured' ? Math.ceil(raw.length / 4) : 100;
+      setTimeout(() => this.stream(res, reply, promptTokens), reply.delayMs ?? 0);
     });
   }
 
-  private stream(res: http.ServerResponse, reply: Reply): void {
+  private stream(res: http.ServerResponse, reply: Reply, promptTokens: number): void {
     if (res.destroyed) {
       return;
     }
@@ -87,7 +94,7 @@ export class FakeModel {
         created: 1,
         model: MODEL,
         choices: [{ index: 0, delta, finish_reason: finish }],
-        ...(finish ? { usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } } : {}),
+        ...(finish ? { usage: { prompt_tokens: promptTokens, completion_tokens: 10, total_tokens: promptTokens + 10 } } : {}),
       })}\n\n`;
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write(chunk({ role: 'assistant', content: '' }));

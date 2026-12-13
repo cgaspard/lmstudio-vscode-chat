@@ -454,3 +454,69 @@ describe('a model that appears after start (#14)', () => {
     );
   });
 });
+
+// #33: a chat showed a long run of compaction markers in one turn. On the
+// panel's default 32K window the engine's auto-compaction ceiling is ~16.7K
+// tokens (it reserves 16K of the window), the tightest fit a real model sees.
+// Guard that a turn which keeps reading files there compacts once and goes on,
+// rather than compacting on every step.
+describe('compaction on a 32K window (#33)', () => {
+  const fakeLmStudio = {
+    getBaseUrl: () => model.url,
+    getApiKey: () => undefined,
+    listModels: async () => [
+      { id: MODEL, displayName: MODEL, state: 'loaded', loadedContextLength: 32768, maxContextLength: 32768, toolUse: true },
+    ],
+  };
+  let mgr: OpencodeServerManager;
+
+  before(() => {
+    // ~3K tokens per read: a few of them pass the 32K window's ceiling.
+    const line = 'The quick brown fox jumps over the lazy dog, line ';
+    // The manager's engine runs in the home dir (the stub opens no folder).
+    fs.writeFileSync(path.join(process.env.HOME!, 'mid.txt'), Array.from({ length: 200 }, (_, i) => `${line}${i}`).join('\n'));
+    mgr = new OpencodeServerManager({} as never, fakeLmStudio as never, EXT, ROOT);
+  });
+
+  after(() => {
+    model.usage = 'fixed';
+    mgr?.dispose();
+  });
+
+  it('compacts once and finishes the turn instead of compacting in a loop', async () => {
+    const { client: c } = await mgr.start();
+    const evs: OpencodeEvent[] = [];
+    const ac = new AbortController();
+    void c.subscribeEvents((e) => evs.push(e), ac.signal);
+    model.usage = 'measured';
+    let reads = 0;
+    model.script = (req) => {
+      // The summarizer: its prompt carries the engine's summary template.
+      if (req.raw.includes('## Objective')) {
+        return { text: '## Objective\n- Count the lines of mid.txt.\n\n## Next Move\n1. Answer.' };
+      }
+      // The agent reads the file ten times, one read per step, then answers.
+      if (reads < 10) {
+        reads++;
+        return { tool: 'read', args: { path: 'mid.txt' } };
+      }
+      return { text: 'QA-COMPACT-DONE' };
+    };
+    const sid = (await c.createSession('qa-33')).id;
+    await c.promptAsync(sid, {
+      model: { providerID: PANEL_PROVIDER, modelID: MODEL },
+      parts: [{ type: 'text', text: 'Read mid.txt ten times and tell me how many lines it has.' }],
+    });
+    const compactions = () => evs.filter((e) => e.type === 'session.compacted' && sidOf(e) === sid).length;
+    try {
+      await until('idle, or a compaction loop', () => evs.some((e) => e.type === 'session.idle' && sidOf(e) === sid) || compactions() > 4, 90000);
+    } finally {
+      ac.abort();
+      await c.abort(sid).catch(() => undefined);
+    }
+    assert.ok(compactions() >= 1, 'the reads filled the window enough to compact');
+    assert.ok(compactions() <= 2, `compacted ${compactions()} times in one turn`);
+    assert.deepEqual(evs.filter((e) => e.type === 'session.error' && sidOf(e) === sid), [], 'no compaction failure');
+    assert.ok(evs.some((e) => e.type === 'session.idle' && sidOf(e) === sid), 'the turn finished');
+  });
+});

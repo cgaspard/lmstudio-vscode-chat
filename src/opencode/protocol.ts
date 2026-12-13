@@ -177,7 +177,20 @@ export interface StepFinishPart {
   messageID: string;
   reason?: string;
   cost?: number;
-  tokens?: { input: number; output: number; reasoning: number };
+  tokens?: TokenUsage;
+}
+
+/**
+ * Token usage as the engine reports it. `input` leaves out the cached part of
+ * the prompt, which comes separately in `cache` (servers that reuse a prompt
+ * cache, such as llama.cpp-based ones, report most of the prompt there) (#20).
+ */
+export interface TokenUsage {
+  input: number;
+  output: number;
+  reasoning: number;
+  total?: number;
+  cache?: { read?: number; write?: number };
 }
 
 export type Part =
@@ -197,7 +210,7 @@ export interface MessageInfo {
   modelID?: string;
   providerID?: string;
   error?: unknown;
-  tokens?: { input: number; output: number; reasoning: number; total?: number };
+  tokens?: TokenUsage;
   cost?: number;
 }
 

@@ -145,6 +145,14 @@ body {
   flex-direction: column;
   gap: 18px;
 }
+/* Nothing in the transcript may shrink. In a scrolling flex column, a child
+   with overflow other than visible (such as the compaction chip) has no
+   content-based minimum height, so once the chat outgrew the panel those
+   children were squeezed to nothing: compaction chips showed as bare dashed
+   lines (#33). */
+.messages > * {
+  flex-shrink: 0;
+}
 
 .welcome {
   flex: 1;

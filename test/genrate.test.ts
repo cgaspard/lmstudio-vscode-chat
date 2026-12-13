@@ -11,6 +11,7 @@ import {
   newTurnRate,
   recordDelta,
   recordAgent,
+  recordStepTokens,
   recordTokens,
   summarize,
 } from '../src/core/genrate';
@@ -244,4 +245,42 @@ test('formatDuration reads coarsely at every scale', () => {
   assert.equal(formatDuration(42_000), '42s');
   assert.equal(formatDuration(1_100_000), '18m 20s');
   assert.equal(formatDuration(3_840_000), '1h 04m');
+});
+
+test('a multi-step turn counts every step\'s output, not just the last one (#20)', () => {
+  const r = newTurnRate();
+  // Three steps of 60 tok/s: 300 + 300 + 60 tokens over 11s of generation.
+  let t = stream(r, 'text', 50, 24, 100, 0); // 5s
+  recordStepTokens(r, 'step-1', { input: 2000, output: 300, reasoning: 0 });
+  t = stream(r, 'text', 50, 24, 100, t + 10_000); // tool call gap, then 5s
+  recordStepTokens(r, 'step-2', { input: 2400, output: 300, reasoning: 0 });
+  stream(r, 'text', 10, 24, 100, t + 10_000); // 1s
+  recordStepTokens(r, 'step-3', { input: 2800, output: 60, reasoning: 0 });
+  // The turn message then carries the last step's usage only; it must not win.
+  recordTokens(r, { input: 2800, output: 60, reasoning: 0 });
+  const s = summarize(r)!;
+  assert.equal(s.total, 660, 'output summed over the steps');
+  assert.equal(s.input, 2800, 'prompt size is the latest step\'s');
+  assert.ok(s.tps > 50 && s.tps < 70, `tok/s near the model's real rate, got ${s.tps}`);
+});
+
+test('a step reported again (updated) is not counted twice (#20)', () => {
+  const r = newTurnRate();
+  stream(r, 'text', 20, 24, 100, 0);
+  recordStepTokens(r, 'step-1', { input: 100, output: 50, reasoning: 0 });
+  recordStepTokens(r, 'step-1', { input: 100, output: 50, reasoning: 0 });
+  assert.equal(summarize(r)!.total, 50);
+});
+
+test('the prompt size includes the cached part of the prompt (#20)', () => {
+  const r = newTurnRate();
+  stream(r, 'text', 20, 24, 100, 0);
+  // A llama.cpp-style server: 40K prompt, all but 900 tokens from its cache.
+  recordStepTokens(r, 'step-1', { input: 900, output: 80, reasoning: 0, cache: { read: 39_100, write: 0 } });
+  assert.equal(summarize(r)!.input, 40_000);
+  const m = newTurnRate();
+  stream(m, 'text', 20, 24, 100, 0);
+  recordTokens(m, { input: 900, output: 80, reasoning: 0, cache: { read: 39_100, write: 0 } });
+  assert.equal(summarize(m)!.input, 40_000, 'also from the message usage');
+  assert.equal(summarize(m)!.grandTotal, 40_080);
 });
